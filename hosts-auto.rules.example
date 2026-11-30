@@ -1,0 +1,3 @@
+# 标准 hosts 格式：内网IP tailnet域名（IP 通则写入 /etc/hosts，不通则移除）
+172.168.16.10 wd-lab.tailc8f6.ts.net
+192.168.0.181 macmini.tailc8f6.ts.net
