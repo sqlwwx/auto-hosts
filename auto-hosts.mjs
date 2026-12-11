@@ -41,8 +41,8 @@ const MARK_START = '# >>> auto-hosts managed block >>>';
 const MARK_END = '# <<< auto-hosts managed block <<<';
 /** @type {string} syslog 标签 */
 const TAG = 'auto-hosts';
-/** @type {Set<string>} dispatcher 事件白名单 */
-const EVENTS = new Set(['up', 'down']);
+/** @type {Set<string>} dispatcher 事件白名单：up/down 之外，网络就绪后的变更事件也触发重算 */
+const EVENTS = new Set(['up', 'down', 'dns-change', 'connectivity-change', 'dhcp4-change']);
 /** @type {RegExp} 不处理的网卡（回环、tailscale、容器与网桥） */
 const SKIP_IFACE = /^(lo|tailscale0|docker0|veth.*|br-.*)$/;
 
@@ -108,6 +108,23 @@ async function defaultIface() {
   const out = await sh('ip', ['route', 'show', 'default']);
   const m = out.match(/\bdev\s+(\S+)/);
   return m ? m[1] : '';
+}
+
+/**
+ * 取当前业务网卡：优先默认路由出口；若出口被 `SKIP_IFACE` 排除（如 tailscale 出口），
+ * 退回 NetworkManager 里第一个已连接的非排除设备。
+ * @returns {Promise<string>} 网卡名；找不到返回空串
+ */
+async function activeIface() {
+  const route = await defaultIface();
+  if (route && !SKIP_IFACE.test(route)) return route;
+
+  const out = await sh('nmcli', ['-t', '-f', 'DEVICE,TYPE,STATE', 'device', 'status']);
+  for (const line of out.split('\n')) {
+    const [dev = '', , state = ''] = line.split(':');
+    if (dev && state === 'connected' && !SKIP_IFACE.test(dev)) return dev;
+  }
+  return route;
 }
 
 /**
@@ -320,15 +337,22 @@ async function cmdStatus() {
 
 /**
  * 主执行路径：按当前网络重算槽位并写回 hosts。
- * @param {string} iface 网卡名
- * @param {'up'|'down'|'manual'} event 事件：`down` 按「无网络」只留全局规则
+ * @param {string} iface dispatcher 传来的网卡名；空串表示全局事件、不带业务网卡
+ * @param {'up'|'down'|'manual'|'dns-change'|'connectivity-change'|'dhcp4-change'} event 事件：`down` 按「无网络」只留全局规则
  * @returns {Promise<number>} 退出码：0 成功；1 无权限改 hosts
  */
 async function run(iface, event) {
-  if (SKIP_IFACE.test(iface)) return 0;
+  // tailscale0 等被排除的接口不算业务网卡：它的 up 只是「MagicDNS 上线」的信号，
+  // 全局事件也可能不带网卡名，两种情况都按默认路由自己找业务网卡。
+  let target = iface && !SKIP_IFACE.test(iface) ? iface : '';
+  if (!target) {
+    if (event === 'down') return 0;
+    target = await activeIface();
+    if (!target) return 0;
+  }
 
   // down 说明该网络已不是当前网络，按「无网络」处理
-  const conn = event === 'down' ? '' : await connectionName(iface);
+  const conn = event === 'down' ? '' : await connectionName(target);
   if (!fs.existsSync(RULES_FILE)) return 0;
 
   if (conn && event !== 'down') {
@@ -350,7 +374,7 @@ async function run(iface, event) {
     return 1;
   }
   writeHosts(next);
-  log(`hosts updated (iface=${iface} event=${event} conn=${conn || 'none'} lines=${block.length})`);
+  log(`hosts updated (iface=${target} event=${event} conn=${conn || 'none'} lines=${block.length})`);
   return 0;
 }
 
@@ -372,12 +396,14 @@ async function main() {
     return run(await defaultIface(), 'manual');
   }
 
-  const [iface = '', event = ''] = args;
-  if (!iface || !EVENTS.has(event)) {
-    console.error('用法: auto-hosts status | sudo auto-hosts apply | auto-hosts <网卡> <up|down>');
+  // dispatcher 形态：`<网卡|空> <事件>`；全局事件可能只把事件作为第一个参数传进来
+  const [a = '', b = ''] = args;
+  const event = EVENTS.has(b) ? b : EVENTS.has(a) ? a : '';
+  if (!event) {
+    console.error('用法: auto-hosts status | sudo auto-hosts apply | auto-hosts <网卡> <事件>');
     return 2;
   }
-  return run(iface, event);
+  return run(EVENTS.has(b) ? a : '', event);
 }
 
 main().then(
