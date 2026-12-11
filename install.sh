@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 安装 auto-hosts：Node 单脚本装成 NetworkManager dispatcher，并在 ~/.local/bin 建软链。
+# 安装 auto-hosts：Node 单脚本装成 NetworkManager dispatcher，命令入口软链到 /usr/local/bin。
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")" && pwd)"
 HOME_DIR="${HOME:-/home/$(id -un)}"
@@ -39,5 +39,5 @@ fi
 
 echo "node:    $NODE"
 echo "installed $DISP_DIR/auto-hosts"
-echo "cli:     $LOCAL_BIN/auto-hosts -> $DISP_DIR/auto-hosts"
+echo "cli:     /usr/local/bin/auto-hosts -> $DISP_DIR/auto-hosts"
 echo "config:  $CONF"
