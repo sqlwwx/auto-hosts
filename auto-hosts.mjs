@@ -1,0 +1,390 @@
+#!/usr/bin/env node
+/**
+ * auto-hosts：按「当前连接的网络 + 可达性」维护 /etc/hosts 里的一段托管槽位。
+ *
+ * 配置 `__HOME__/.local/etc/auto-hosts/hosts-auto.rules`，单文件用 `[连接名]` 分段：
+ * - 无段头的行：全局规则，任何网络都生效
+ * - `[wwx_home]` 段内：仅当 NM 当前连接名严格等于 `wwx_home` 时生效
+ *
+ * 每行两种写法：
+ * - `IP 域名`：直连，该 IP 可 ping 才写入槽位
+ * - `域名A 域名B`：别名，系统解析出 A 的 IP，写入 `IP_A 域名B`（B 指向 A 的地址）
+ *
+ * 只改 `# >>> auto-hosts managed block >>>` 与 `<<<` 之间的行，槽位外一律不动。
+ * 非当前网络的段内条目会被清出槽位；连上新网络时自动在配置末尾追加空的 `[连接名]` 段。
+ * 仅支持 IPv4。
+ *
+ * 用法：
+ * - `auto-hosts status`：看当前网卡 / 连接名 / 生效规则（免 sudo）
+ * - `sudo auto-hosts apply`：按当前网络立即应用
+ * - dispatcher 调用：`auto-hosts <网卡> <up|down>`
+ *
+ * @module auto-hosts
+ */
+
+import fs from 'node:fs';
+import dns from 'node:dns/promises';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileP = promisify(execFile);
+
+/** @type {string} 被托管的 hosts 文件 */
+const HOSTS = '/etc/hosts';
+/** @type {string} 用户配置目录；`__HOME__` 由 install.sh 在安装时替换 */
+const CONF_DIR = '__HOME__/.local/etc/auto-hosts';
+/** @type {string} 规则配置文件 */
+const RULES_FILE = `${CONF_DIR}/hosts-auto.rules`;
+/** @type {string} 托管槽位起始标记 */
+const MARK_START = '# >>> auto-hosts managed block >>>';
+/** @type {string} 托管槽位结束标记 */
+const MARK_END = '# <<< auto-hosts managed block <<<';
+/** @type {string} syslog 标签 */
+const TAG = 'auto-hosts';
+/** @type {Set<string>} dispatcher 事件白名单 */
+const EVENTS = new Set(['up', 'down']);
+/** @type {RegExp} 不处理的网卡（回环、tailscale、容器与网桥） */
+const SKIP_IFACE = /^(lo|tailscale0|docker0|veth.*|br-.*)$/;
+
+/**
+ * 直连规则。
+ * @typedef {Object} DirectRule
+ * @property {string} ip 要写入的 IPv4 地址
+ * @property {string[]} names 该地址负责解析的域名
+ * @property {number} [prio] 来源优先级：0 = 全局段，1 = 连接段（大的胜）
+ */
+
+/**
+ * 别名规则：解析 `alias` 的地址，写给 `target`。
+ * @typedef {Object} AliasRule
+ * @property {string} alias 被解析的域名（取它的地址）
+ * @property {string} target 最终写入 hosts 的域名
+ * @property {number} [prio] 来源优先级：0 = 全局段，1 = 连接段
+ */
+
+/**
+ * 规则解析结果。
+ * @typedef {Object} ParsedRules
+ * @property {Array<DirectRule|AliasRule>} active 当前网络生效的规则
+ * @property {Array<DirectRule|AliasRule>} stale 其它网络段内的规则（只用于统计/清理）
+ */
+
+/**
+ * 写 syslog：异步、不等待、失败忽略——日志不该影响主流程。
+ * @param {string} msg 日志内容
+ * @returns {void}
+ */
+const log = (msg) => {
+  execFile('logger', ['-t', TAG, msg], () => {});
+};
+
+/**
+ * 判断字符串是否为点分十进制 IPv4（不校验每段取值）。
+ * @param {string} s 待判断字符串
+ * @returns {boolean} 形如 `a.b.c.d` 返回 true
+ */
+const isIPv4 = (s) => /^(\d{1,3}\.){3}\d{1,3}$/.test(s);
+
+/**
+ * 执行外部命令并返回标准输出；任何失败（含超时）都返回空串。
+ * @param {string} cmd 命令名
+ * @param {string[]} args 参数列表
+ * @returns {Promise<string>} stdout，失败为空串
+ */
+async function sh(cmd, args) {
+  try {
+    const { stdout } = await execFileP(cmd, args, { timeout: 5000 });
+    return stdout;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 取默认路由的出口网卡（手动执行时 dispatcher 不会传网卡名）。
+ * @returns {Promise<string>} 网卡名；无默认路由返回空串
+ */
+async function defaultIface() {
+  const out = await sh('ip', ['route', 'show', 'default']);
+  const m = out.match(/\bdev\s+(\S+)/);
+  return m ? m[1] : '';
+}
+
+/**
+ * 查询网卡当前的 NetworkManager 连接名。
+ * @param {string} iface 网卡名
+ * @returns {Promise<string>} 连接名；nmcli 不可用或未连接返回空串
+ */
+async function connectionName(iface) {
+  if (!iface) return '';
+  const out = await sh('nmcli', ['-t', '-f', 'GENERAL.CONNECTION', 'device', 'show', iface]);
+  const m = out.match(/^GENERAL\.CONNECTION:(.*)$/m);
+  // nmcli 的 -t 模式会把值里的 ':' 转义成 '\:'
+  return m ? m[1].replace(/\\:/g, ':').trim() : '';
+}
+
+/**
+ * 解析配置文件：无段头视为全局；只把「全局段 + 当前连接段」放进 active。
+ * 段头支持逗号并列多个连接名（`[wwx_home, wwx_home-5G]`），任一匹配即生效。
+ * @param {string} text 配置文件全文
+ * @param {string} conn 当前连接名（`down` 事件传空串）
+ * @returns {ParsedRules} 生效规则与其它网络段内的规则
+ */
+function parseRules(text, conn) {
+  /** @type {ParsedRules} */
+  const result = { active: [], stale: [] };
+  let inSection = false;
+  /** @type {string[]} 当前段声明的连接名 */
+  let section = [];
+
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    if (!line.trim() || line.trimStart().startsWith('#')) continue;
+
+    const head = line.match(/^\s*\[(.*)\]\s*$/);
+    if (head) {
+      inSection = true;
+      section = head[1].split(',').map((s) => s.trim()).filter(Boolean);
+      continue;
+    }
+
+    const tokens = line.replace(/#.*$/, '').trim().split(/\s+/).filter(Boolean);
+    if (tokens.length < 2) continue;
+
+    const live = !inSection || section.includes(conn);
+    const bucket = live ? result.active : result.stale;
+    const prio = inSection ? 1 : 0;
+    if (isIPv4(tokens[0])) bucket.push({ ip: tokens[0], names: tokens.slice(1), prio });
+    else bucket.push({ alias: tokens[0], target: tokens[1], prio });
+  }
+  return result;
+}
+
+/**
+ * 把别名规则解析成直连规则：取 alias 的地址，写给 target。
+ *
+ * 必须用 `dns.lookup`（getaddrinfo，走 nsswitch 与 MagicDNS），不能用
+ * `dns.resolve4`（c-ares 直接查 DNS，绕过 /etc/hosts 与 tailscale 的解析器）。
+ *
+ * @param {Array<DirectRule|AliasRule>} rules 待解析的规则
+ * @returns {Promise<DirectRule[]>} 全部为直连规则；解析失败的别名被丢弃并记日志
+ */
+async function resolveRules(rules) {
+  /** @type {DirectRule[]} */
+  const out = [];
+  for (const r of rules) {
+    if (!r.alias) {
+      out.push({ ip: r.ip, names: r.names, prio: r.prio ?? 0 });
+      continue;
+    }
+    try {
+      const { address } = await dns.lookup(r.alias, { family: 4 });
+      out.push({ ip: address, names: [r.target], prio: r.prio ?? 0 });
+    } catch {
+      log(`alias unresolved: ${r.alias} -> ${r.target}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * 判断 IPv4 是否可达（单次 ICMP，2.5 秒无响应即视为不可达）。
+ * @param {string} ip 目标地址
+ * @returns {Promise<boolean>} 能 ping 通返回 true
+ */
+async function reachable(ip) {
+  try {
+    await execFileP('ping', ['-c', '1', '-W', '1', ip], { timeout: 2500 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 把一行拆成 `[地址, 域名...]`；空行、注释、少于两个字段返回 null。
+ * @param {string} line hosts 文件里的一行
+ * @returns {string[]|null} 字段数组
+ */
+const tokensOf = (line) => {
+  const t = line.replace(/#.*$/, '').trim().split(/\s+/).filter(Boolean);
+  return t.length >= 2 ? t : null;
+};
+
+/**
+ * 生成新的 hosts 内容：只替换托管槽位内的行，槽位外原样保留。
+ * 槽位不存在（或标记不成对）时把槽位追加到文件末尾。
+ * @param {string} text 现有 hosts 全文
+ * @param {string[]} blockLines 槽位内应有的条目
+ * @returns {string} 新的 hosts 全文
+ */
+function renderHosts(text, blockLines) {
+  const lines = text.split('\n');
+  const s = lines.findIndex((l) => l.trim() === MARK_START);
+  const e = s >= 0 ? lines.findIndex((l, i) => i > s && l.trim() === MARK_END) : -1;
+  const block = [MARK_START, ...blockLines, MARK_END];
+
+  if (s >= 0 && e > s) {
+    return [...lines.slice(0, s), ...block, ...lines.slice(e + 1)].join('\n');
+  }
+
+  const trimmed = [...lines];
+  while (trimmed.length && trimmed[trimmed.length - 1].trim() === '') trimmed.pop();
+  return [...trimmed, '', ...block, ''].join('\n');
+}
+
+/**
+ * 原子写入 hosts：同目录临时文件 + rename，避免写到一半留下残缺文件。
+ * @param {string} text 新的 hosts 全文
+ * @returns {void}
+ * @throws {Error} 无权限或写入失败时抛出
+ */
+function writeHosts(text) {
+  const tmp = `/etc/.hosts.auto-hosts.${process.pid}`;
+  fs.writeFileSync(tmp, text, { mode: 0o644 });
+  fs.renameSync(tmp, HOSTS);
+}
+
+/**
+ * 配置里没有当前网络的段时，在末尾补一个空段，方便直接填规则。
+ * 段头可逗号并列多个连接名，因此要检查 conn 是否出现在任一段的名单里。
+ * @param {string} text 配置全文
+ * @param {string} conn 当前连接名
+ * @returns {string} 新配置；已有该段时原样返回
+ */
+function ensureSection(text, conn) {
+  const known = text
+    .split('\n')
+    .map((l) => l.match(/^\s*\[(.*)\]\s*$/))
+    .filter(Boolean)
+    .flatMap((m) => m[1].split(',').map((s) => s.trim()));
+  if (known.includes(conn)) return text;
+  let out = text;
+  if (out.length && !out.endsWith('\n')) out += '\n';
+  if (out.length) out += '\n';
+  return `${out}[${conn}]\n`;
+}
+
+/**
+ * 计算当前网络应写入槽位的行。
+ *
+ * 优先级（见 docs 5.1）：以**域名**为单位定最终地址——先按来源排序（全局 prio=0 在前，
+ * 连接段 prio=1 在后），再按出现顺序覆盖，于是「连接段 > 全局」「段内后者胜」。
+ * 不可达的域名直接不写（不回落低优先级），交由 MagicDNS。
+ *
+ * @param {string} conn 当前连接名
+ * @returns {Promise<string[]>} 形如 `IP 域名` 的行，一行一个域名
+ */
+async function buildBlock(conn) {
+  const text = fs.readFileSync(RULES_FILE, 'utf8');
+  const { active } = parseRules(text, conn);
+  const rules = (await resolveRules(active)).sort((a, b) => (a.prio ?? 0) - (b.prio ?? 0));
+
+  /** @type {Map<string, string>} 域名 → 最终 IP */
+  const chosen = new Map();
+  for (const rule of rules) for (const name of rule.names) chosen.set(name, rule.ip);
+
+  /** @type {string[]} */
+  const block = [];
+  for (const [name, ip] of chosen) if (await reachable(ip)) block.push(`${ip} ${name}`);
+  return block;
+}
+
+/**
+ * `status` 子命令：打印网卡、连接名、各段与生效规则，不做任何写入。
+ * @returns {Promise<number>} 退出码
+ */
+async function cmdStatus() {
+  const iface = await defaultIface();
+  const conn = await connectionName(iface);
+  const exists = fs.existsSync(RULES_FILE);
+
+  console.log(`iface:      ${iface || 'none'}`);
+  console.log(`connection: ${conn || 'none'}`);
+  console.log(`config:     ${RULES_FILE}${exists ? '' : ' (missing)'}`);
+  if (!exists) return 0;
+
+  const text = fs.readFileSync(RULES_FILE, 'utf8');
+  const sections = [...text.matchAll(/^\s*\[(.*)\]\s*$/gm)].map((m) => `[${m[1].trim()}]`);
+  console.log(`sections:   ${sections.join(' ') || '(none: 全部为全局规则)'}`);
+
+  const { active, stale } = parseRules(text, conn);
+  const rules = await resolveRules(active);
+  console.log(`active:     ${rules.length} 条（当前网络生效）, stale: ${stale.length} 条（其它网络）`);
+  for (const r of rules) console.log(`  ${r.ip} -> ${r.names.join(' ')}`);
+
+  const s = fs.readFileSync(HOSTS, 'utf8').split('\n').findIndex((l) => l.trim() === MARK_START);
+  console.log(`managed block: ${s >= 0 ? `存在于第 ${s + 1} 行` : '尚未创建'}`);
+  return 0;
+}
+
+/**
+ * 主执行路径：按当前网络重算槽位并写回 hosts。
+ * @param {string} iface 网卡名
+ * @param {'up'|'down'|'manual'} event 事件：`down` 按「无网络」只留全局规则
+ * @returns {Promise<number>} 退出码：0 成功；1 无权限改 hosts
+ */
+async function run(iface, event) {
+  if (SKIP_IFACE.test(iface)) return 0;
+
+  // down 说明该网络已不是当前网络，按「无网络」处理
+  const conn = event === 'down' ? '' : await connectionName(iface);
+  if (!fs.existsSync(RULES_FILE)) return 0;
+
+  if (conn && event !== 'down') {
+    const text = fs.readFileSync(RULES_FILE, 'utf8');
+    const next = ensureSection(text, conn);
+    if (next !== text) {
+      fs.writeFileSync(RULES_FILE, next);
+      log(`added empty section [${conn}]`);
+    }
+  }
+
+  const block = await buildBlock(conn);
+  const original = fs.readFileSync(HOSTS, 'utf8');
+  const next = renderHosts(original, block);
+  if (next === original) return 0;
+
+  if (process.getuid() !== 0) {
+    console.error('需要 root 才能改 /etc/hosts：sudo auto-hosts apply');
+    return 1;
+  }
+  writeHosts(next);
+  log(`hosts updated (iface=${iface} event=${event} conn=${conn || 'none'} lines=${block.length})`);
+  return 0;
+}
+
+/**
+ * 入口：分发 `status` / `apply` / dispatcher 三种调用形态。
+ * @returns {Promise<number>} 退出码：2 表示参数不合法
+ */
+async function main() {
+  const args = process.argv.slice(2);
+  const first = args[0] ?? '';
+
+  if (first === 'status') return cmdStatus();
+  if (first === 'apply') {
+    // 非 root 时用 sudo 重新执行自己，省得用户记 sudo 与绝对路径
+    if (process.getuid() !== 0) {
+      const r = spawnSync('sudo', [process.execPath, process.argv[1], 'apply'], { stdio: 'inherit' });
+      return r.status ?? 1;
+    }
+    return run(await defaultIface(), 'manual');
+  }
+
+  const [iface = '', event = ''] = args;
+  if (!iface || !EVENTS.has(event)) {
+    console.error('用法: auto-hosts status | sudo auto-hosts apply | auto-hosts <网卡> <up|down>');
+    return 2;
+  }
+  return run(iface, event);
+}
+
+main().then(
+  (code) => process.exit(code),
+  (err) => {
+    log(`error: ${err && err.message ? err.message : err}`);
+    console.error(err);
+    process.exit(1);
+  },
+);

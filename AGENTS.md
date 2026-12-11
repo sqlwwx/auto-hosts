@@ -1,0 +1,40 @@
+# auto-hosts
+
+NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达性」维护 `/etc/hosts` 里的一段托管槽位（`# >>> auto-hosts managed block >>>` … `<<<`）。单个 Node ESM 文件，无第三方依赖、无构建、无测试套件。
+
+## 文件职责
+
+- `auto-hosts.mjs` — 全部逻辑：dispatcher 入口（`<网卡> <up|down>`）+ CLI（`status` / `apply`）。安装时 `sed` 替换首行 shebang 与 `__HOME__` 占位符，落地为 `/etc/NetworkManager/dispatcher.d/auto-hosts`（root:root 0755）。
+- `install.sh` — 解析 node 路径（`AUTO_HOSTS_NODE` > `/usr/bin/node` > `/usr/local/bin/node` > `command -v node`，需 ≥18）、装 dispatcher、建 `~/.local/bin/auto-hosts` 软链、首次安装复制配置模板。
+- `update.sh` — `git pull --ff-only` + `install.sh`。
+- `hosts-auto.rules.example` — 配置模板，复制为 `~/.local/etc/auto-hosts/hosts-auto.rules`（已存在则不动）。
+- `docs/` — 需求文档。改行为先改文档、再改码。
+
+## 校验（无 CI，靠这些）
+
+```bash
+node --check auto-hosts.mjs      # 语法，用 /usr/bin/node（v20）
+shellcheck install.sh update.sh
+```
+
+端到端只能在真实网络或沙箱里跑：把 `HOSTS` 常量、`__HOME__`、`/etc/.hosts.auto-hosts.` 临时文件前缀 `sed` 替换到 scratch 目录，伪造 `nmcli`（输出 `GENERAL.CONNECTION:<名>`）后跑各场景。必须验证：切网后其它段条目消失、`down` 只剩全局、槽位外行逐字节不变、同网络连跑两次 `/etc/hosts` 不变。
+
+## 约定
+
+- Node ESM，只用 `node:` 内建模块（fs/dns/child_process/util），保持 ≥18 兼容。
+- 解析与副作用分离：`parseRules()` 纯函数返回 active/stale，`run()` 才读写文件。
+- 段头支持逗号并列多个连接名（`[wwx_home, wwx_home-5G]`），严格相等匹配其中一个；新增段/补段都要走 `ensureSection`，别只比 `[conn]` 字面。
+- 写 `/etc/hosts` 用同目录临时文件 + `rename`（0644），只重写槽位内的行。
+- 别名靠 `dns.lookup`（走 nsswitch/MagicDNS），**不要**换成 `dns.resolve4`（绕过 /etc/hosts 与 tailscale 解析器）。
+- 注释与文档中文；提交信息 `auto-hosts: <做了什么>`。
+
+## 坑
+
+- dispatcher 以 root 运行，`#!/usr/bin/env node` 找不到用户的 mise/nvm node：必须由 `install.sh` 换成绝对路径。
+- `__HOME__` 是安装期占位符；直接改 `/etc/NetworkManager/dispatcher.d/auto-hosts` 无效，重装即覆盖。
+- dispatcher 文件非 root 拥有 / 非 0755 / 是软链 → NetworkManager 静默忽略，无任何报错。
+- 别名行方向易反：`A B` 是「解析 A 的地址，写给 B」（产出 `IP_A B`）。
+- 取不到连接名时（nmcli 缺失/失败）不清其它段的条目；只有 `down` 才按「无网络」清，否则一断网就误删。
+- 并发不处理（已列为非目标）：网卡抖动同时触发两次可能交叉写 hosts。
+- 沙箱验证会真实调用 `logger`：`journalctl -t auto-hosts` 里会出现伪造 `conn=` 的条目，排障时别被误导。
+- 仅 Linux + NetworkManager；仅 IPv4 规则；`update.sh` 用 `--ff-only`，本地有未推送提交会失败。

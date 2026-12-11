@@ -1,16 +1,34 @@
 #!/usr/bin/env bash
-# 把脚本安装为 NetworkManager dispatcher，并初始化用户配置。
+# 安装 auto-hosts：Node 单脚本装成 NetworkManager dispatcher，并在 ~/.local/bin 建软链。
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")" && pwd)"
 HOME_DIR="${HOME:-/home/$(id -un)}"
+LOCAL_BIN="$HOME_DIR/.local/bin"
 CONF_DIR="$HOME_DIR/.local/etc/auto-hosts"
 CONF="$CONF_DIR/hosts-auto.rules"
+DISP_DIR=/etc/NetworkManager/dispatcher.d
 
-# 脚本：替换 __HOME__ 占位符后以 root:root 0755 落地
-# （NetworkManager 要求 dispatcher 文件 root 拥有、不可被 group/other 写）
-sed "s|__HOME__|$HOME_DIR|g" "$REPO/auto-hosts.sh" > "$REPO/.auto-hosts.installed"
-sudo install -o root -g root -m 0755 "$REPO/.auto-hosts.installed" /etc/NetworkManager/dispatcher.d/auto-hosts
+# node 路径安装时解析，不硬编码：root 的 PATH 里没有用户的 mise/nvm
+pick_node() {
+  local c v
+  for c in "${AUTO_HOSTS_NODE:-}" /usr/bin/node /usr/local/bin/node "$(command -v node || true)"; do
+    [ -n "$c" ] && [ -x "$c" ] || continue
+    v=$("$c" -v 2>/dev/null | sed 's/^v//; s/\..*//' || echo 0)
+    if [ "${v:-0}" -ge 18 ] 2>/dev/null; then printf '%s' "$c"; return 0; fi
+  done
+  return 1
+}
+NODE=$(pick_node) || { echo "找不到 node >= 18，可用 AUTO_HOSTS_NODE=/path/to/node 指定" >&2; exit 1; }
+
+# 真身：替换 shebang 与 __HOME__ 后以 root:root 0755 落地
+# （NM 要求 dispatcher 文件 root 拥有、非软链、不可被 group/other 写）
+sed -e "1s|^#!.*|#!$NODE|" -e "s|__HOME__|$HOME_DIR|g" "$REPO/auto-hosts.mjs" > "$REPO/.auto-hosts.installed"
+sudo install -o root -g root -m 0755 "$REPO/.auto-hosts.installed" "$DISP_DIR/auto-hosts"
 rm -f "$REPO/.auto-hosts.installed"
+
+# 命令行入口：软链到同一个文件（status 免 sudo，apply 需 sudo）
+mkdir -p "$LOCAL_BIN"
+ln -sfn "$DISP_DIR/auto-hosts" "$LOCAL_BIN/auto-hosts"
 
 # 配置：首次安装从模板复制，之后不覆盖用户修改
 mkdir -p "$CONF_DIR"
@@ -18,5 +36,8 @@ if [ ! -f "$CONF" ]; then
   cp "$REPO/hosts-auto.rules.example" "$CONF"
   echo "created $CONF"
 fi
-echo "installed /etc/NetworkManager/dispatcher.d/auto-hosts"
-echo "config: $CONF"
+
+echo "node:    $NODE"
+echo "installed $DISP_DIR/auto-hosts"
+echo "cli:     $LOCAL_BIN/auto-hosts -> $DISP_DIR/auto-hosts"
+echo "config:  $CONF"

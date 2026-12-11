@@ -1,3 +1,11 @@
-# 标准 hosts 格式：内网IP tailnet域名（IP 通则写入 /etc/hosts，不通则移除）
+# 无段头 = 全局规则，任何网络都生效（标准 hosts 写法：IP 域名）。
 172.168.16.10 wd-lab.tailc8f6.ts.net
+
+# [连接名] 段只在该 NetworkManager 连接下生效；连接名用 `auto-hosts status` 查。
+# 段名可用逗号并列多个连接名（如家里 2.4G/5G 两个 profile），任一命中即生效。
+[wwx_home, wwx_home-5G]
 192.168.0.181 macmini.tailc8f6.ts.net
+
+# 别名行：系统解析出 A 的 IP，写入「IP_A B」，即 B 指向 A 的地址。
+[wwx-android]
+termux.tailc8f6.ts.net macmini.tailc8f6.ts.net

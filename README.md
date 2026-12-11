@@ -1,27 +1,54 @@
 # auto-hosts
 
-NetworkManager 网络变化时，按内网可达性自动切换 `/etc/hosts` 中的域名指向。
+NetworkManager 网络变化时，按「当前连接的网络 + 内网可达性」维护 `/etc/hosts` 里的一段托管槽位。
 
-- 规则文件用**标准 hosts 格式**（`IP 域名`）。IP 可达则写入 hosts，不可达则移除该行、交回 MagicDNS 解析。
+- 配置单文件、按 `[连接名]` 分段：段内规则只在该网络生效，无段头的行是全局规则。
+- 每行 `IP 域名`（直连）或 `域名A 域名B`（别名：B 指向 A 的地址）。
+- 只改 `# >>> auto-hosts managed block >>>` 与 `<<<` 之间的行，槽位外的内容一律不动。
 - 脚本经 NetworkManager dispatcher 自动执行，无需常驻进程。
-- 配置在 `~/.local/etc/auto-hosts/hosts-auto.rules`，改配置不用动代码。
 
 ## 安装 / 更新
 
 ```bash
-./install.sh   # 首次安装：装脚本 + 初始化配置
+./install.sh   # 装 dispatcher（root:root）+ ~/.local/bin/auto-hosts 软链，初始化配置
 ./update.sh    # git pull + 重新安装；不覆盖已有配置
 ```
 
-`install.sh` 用 `sudo install -o root -g root -m 0755` 落地脚本——NetworkManager 会校验 dispatcher 文件属主和权限，软链到家目录的脚本会被静默忽略。
+`install.sh` 安装时解析 node 路径（优先 `/usr/bin/node`，需 >= 18，可用 `AUTO_HOSTS_NODE` 覆盖）并替换 shebang——dispatcher 以 root 运行，`env node` 找不到用户 mise/nvm 里的 node。dispatcher 文件必须 root 拥有、0755、非软链，否则 NetworkManager 会静默忽略。
 
-## 手动执行 / 验证
+## 配置
+
+`~/.local/etc/auto-hosts/hosts-auto.rules`：
+
+```ini
+# 无段头 = 全局，任何网络生效
+172.168.16.10 wd-lab.tailc8f6.ts.net
+
+# 段名可逗号并列多个连接名，任一命中即生效
+[wwx_home, wwx_home-5G]
+192.168.0.181 macmini.tailc8f6.ts.net
+
+# 别名：系统解析 A 的 IP，写成「IP_A B」
+[wwx-android]
+termux.tailc8f6.ts.net macmini.tailc8f6.ts.net
+```
+
+- 段名严格等于 NetworkManager 连接名（可用 `auto-hosts status` 查）。
+- 一个段可写多个连接名，用逗号分隔：`[wwx_home, wwx_home-5G]`。
+- 连上没配置过的网络时会自动在配置末尾追加空的 `[连接名]` 段。
+- 切网时其它段的条目自动移出槽位；`down` 时只剩全局规则。
+
+## 手动 / 排障
 
 ```bash
-sudo /etc/NetworkManager/dispatcher.d/auto-hosts manual
-getent hosts macmini.tailc8f6.ts.net
+auto-hosts status            # 当前网卡、连接名、各段、生效与过期规则数（免 sudo）
+sudo auto-hosts apply        # 按当前网络立即应用
+journalctl -t auto-hosts --since -10m
 ```
 
 ## 限制
 
-macOS（如 macmini）没有 NetworkManager，此方案仅 Linux 端自动；macOS 需另配 launchd 定时或手动执行。
+- 仅 Linux + NetworkManager；macOS（如 macmini）需另配 launchd。
+- 仅支持 IPv4 规则。
+- 不做并发保护：网卡频繁抖动时理论上存在并发写 `/etc/hosts` 的风险。
+- 需求与设计见 `docs/2026-12-11-01-按网络分段配置.md`。
