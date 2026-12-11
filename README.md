@@ -10,7 +10,7 @@ NetworkManager 网络变化时，按「当前连接的网络 + 内网可达性�
 ## 安装 / 更新
 
 ```bash
-./install.sh   # 装 dispatcher（root:root）+ ~/.local/bin/auto-hosts 软链，初始化配置
+./install.sh   # 装 dispatcher（root:root）+ /usr/local/bin/auto-hosts 软链，初始化配置
 ./update.sh    # git pull + 重新安装；不覆盖已有配置
 ```
 
@@ -42,7 +42,7 @@ termux.tailc8f6.ts.net macmini.tailc8f6.ts.net
 
 ```bash
 auto-hosts status            # 当前网卡、连接名、各段、生效与过期规则数（免 sudo）
-sudo auto-hosts apply        # 按当前网络立即应用
+auto-hosts apply             # 按当前网络立即应用（非 root 时自己 sudo 重跑）
 journalctl -t auto-hosts --since -10m
 ```
 

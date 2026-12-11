@@ -5,7 +5,7 @@ NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达
 ## 文件职责
 
 - `auto-hosts.mjs` — 全部逻辑：dispatcher 入口（`<网卡> <up|down>`）+ CLI（`status` / `apply`）。安装时 `sed` 替换首行 shebang 与 `__HOME__` 占位符，落地为 `/etc/NetworkManager/dispatcher.d/auto-hosts`（root:root 0755）。
-- `install.sh` — 解析 node 路径（`AUTO_HOSTS_NODE` > `/usr/bin/node` > `/usr/local/bin/node` > `command -v node`，需 ≥18）、装 dispatcher、建 `~/.local/bin/auto-hosts` 软链、首次安装复制配置模板。
+- `install.sh` — 解析 node 路径（`AUTO_HOSTS_NODE` > `/usr/bin/node` > `/usr/local/bin/node` > `command -v node`，需 ≥18）、装 dispatcher、建 `/usr/local/bin/auto-hosts` 唯一软链（不建 `~/.local/bin` 第二入口）、首次安装复制配置模板。
 - `update.sh` — `git pull --ff-only` + `install.sh`。
 - `hosts-auto.rules.example` — 配置模板，复制为 `~/.local/etc/auto-hosts/hosts-auto.rules`（已存在则不动）。
 - `docs/` — 需求文档。改行为先改文档、再改码。
@@ -24,9 +24,11 @@ shellcheck install.sh update.sh
 - Node ESM，只用 `node:` 内建模块（fs/dns/child_process/util），保持 ≥18 兼容。
 - 解析与副作用分离：`parseRules()` 纯函数返回 active/stale，`run()` 才读写文件。
 - 段头支持逗号并列多个连接名（`[wwx_home, wwx_home-5G]`），严格相等匹配其中一个；新增段/补段都要走 `ensureSection`，别只比 `[conn]` 字面。
+- 优先级以**域名**判定（docs 5.1）：`parseRules` 给规则打 `prio`（全局 0、连接段 1），`buildBlock` 按 prio 排序后用 Map 覆盖，高优先级不可达就整条域名不写、不回落全局。别改回「整行覆盖」，会误删同行其它域名。
+- `apply` 非 root 时用 `spawnSync('sudo', …)` 重跑自己；`status` 保持免 sudo、只读。
 - 写 `/etc/hosts` 用同目录临时文件 + `rename`（0644），只重写槽位内的行。
 - 别名靠 `dns.lookup`（走 nsswitch/MagicDNS），**不要**换成 `dns.resolve4`（绕过 /etc/hosts 与 tailscale 解析器）。
-- 注释与文档中文；提交信息 `auto-hosts: <做了什么>`。
+- 注释与文档中文；提交信息走 conventional commits：`<type>: <做了什么>`（feat/fix/refactor/docs/chore/perf/style/test/build），一笔只做一件事。
 
 ## 坑
 

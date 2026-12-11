@@ -26,9 +26,9 @@ sed -e "1s|^#!.*|#!$NODE|" -e "s|__HOME__|$HOME_DIR|g" "$REPO/auto-hosts.mjs" > 
 sudo install -o root -g root -m 0755 "$REPO/.auto-hosts.installed" "$DISP_DIR/auto-hosts"
 rm -f "$REPO/.auto-hosts.installed"
 
-# 命令行入口：软链到同一个文件（status 免 sudo，apply 需 sudo）
-mkdir -p "$LOCAL_BIN"
-ln -sfn "$DISP_DIR/auto-hosts" "$LOCAL_BIN/auto-hosts"
+# 命令行入口：唯一入口 /usr/local/bin（sudo 的 secure_path 也包含），不再建 ~/.local/bin 的第二份
+sudo ln -sfn "$DISP_DIR/auto-hosts" /usr/local/bin/auto-hosts
+rm -f "$LOCAL_BIN/auto-hosts"
 
 # 配置：首次安装从模板复制，之后不覆盖用户修改
 mkdir -p "$CONF_DIR"
