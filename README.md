@@ -41,7 +41,7 @@ termux.tailc8f6.ts.net macmini.tailc8f6.ts.net
 ## 手动 / 排障
 
 ```bash
-auto-hosts status            # 当前网卡、连接名、各段、生效与过期规则数（免 sudo）
+auto-hosts status            # 当前网卡、连接名、各段、生效与过期规则数、hosts 槽位内容（免 sudo）
 auto-hosts apply             # 按当前网络立即应用（非 root 时自己 sudo 重跑）
 journalctl -t auto-hosts --since -10m
 ```
@@ -51,4 +51,4 @@ journalctl -t auto-hosts --since -10m
 - 仅 Linux + NetworkManager；macOS（如 macmini）需另配 launchd。
 - 仅支持 IPv4 规则。
 - 不做并发保护：网卡频繁抖动时理论上存在并发写 `/etc/hosts` 的风险。
-- 需求与设计见 `docs/2026-12-11-01-按网络分段配置.md`。
+- 需求与设计见 `docs/2026-12-11-01-按网络分段配置.md`、`docs/2026-12-12-01-status补充显示hosts.md`。

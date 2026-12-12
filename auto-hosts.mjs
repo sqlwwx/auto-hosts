@@ -15,7 +15,7 @@
  * 仅支持 IPv4。
  *
  * 用法：
- * - `auto-hosts status`：看当前网卡 / 连接名 / 生效规则（免 sudo）
+ * - `auto-hosts status`：看当前网卡 / 连接名 / 生效规则 / hosts 槽位内容（免 sudo）
  * - `sudo auto-hosts apply`：按当前网络立即应用
  * - dispatcher 调用：`auto-hosts <网卡> <up|down>`
  *
@@ -308,7 +308,7 @@ async function buildBlock(conn) {
 }
 
 /**
- * `status` 子命令：打印网卡、连接名、各段与生效规则，不做任何写入。
+ * `status` 子命令：打印网卡、连接名、各段、生效规则与 hosts 槽位内容，不做任何写入。
  * @returns {Promise<number>} 退出码
  */
 async function cmdStatus() {
@@ -330,8 +330,17 @@ async function cmdStatus() {
   console.log(`active:     ${rules.length} 条（当前网络生效）, stale: ${stale.length} 条（其它网络）`);
   for (const r of rules) console.log(`  ${r.ip} -> ${r.names.join(' ')}`);
 
-  const s = fs.readFileSync(HOSTS, 'utf8').split('\n').findIndex((l) => l.trim() === MARK_START);
-  console.log(`managed block: ${s >= 0 ? `存在于第 ${s + 1} 行` : '尚未创建'}`);
+  const lines = fs.readFileSync(HOSTS, 'utf8').split('\n');
+  const s = lines.findIndex((l) => l.trim() === MARK_START);
+  const e = s >= 0 ? lines.findIndex((l, i) => i > s && l.trim() === MARK_END) : -1;
+  if (s < 0 || e < 0) {
+    console.log('managed block: 尚未创建');
+    return 0;
+  }
+  console.log(`managed block: 存在于第 ${s + 1} 行`);
+  const entries = lines.slice(s + 1, e).filter((l) => l.trim() !== '');
+  if (entries.length === 0) console.log('  (空)');
+  else for (const l of entries) console.log(`  ${l.trimEnd()}`);
   return 0;
 }
 
