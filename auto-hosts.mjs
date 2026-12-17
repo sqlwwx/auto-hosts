@@ -6,9 +6,9 @@
  * - 无段头的行：全局规则，任何网络都生效
  * - `[wwx_home]` 段内：仅当 NM 当前连接名严格等于 `wwx_home` 时生效
  *
- * 每行两种写法：
- * - `IP 域名`：直连，该 IP 可 ping 才写入槽位
- * - `域名A 域名B`：别名，系统解析出 A 的 IP，写入 `IP_A 域名B`（B 指向 A 的地址）
+ * 每行两种写法（行首地址后可跟 `:端口`，带端口时要求 ping 通且 TCP 端口可连接）：
+ * - `IP[:端口] 域名`：直连，该 IP 可达才写入槽位
+ * - `域名A[:端口] 域名B`：别名，系统解析出 A 的 IP，写入 `IP_A 域名B`（B 指向 A 的地址）
  *
  * 只改 `# >>> auto-hosts managed block >>>` 与 `<<<` 之间的行，槽位外一律不动。
  * 非当前网络的段内条目会被清出槽位；连上新网络时自动在配置末尾追加空的 `[连接名]` 段。
@@ -24,6 +24,7 @@
 
 import fs from 'node:fs';
 import dns from 'node:dns/promises';
+import net from 'node:net';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -51,6 +52,7 @@ const SKIP_IFACE = /^(lo|tailscale0|docker0|veth.*|br-.*)$/;
  * @typedef {Object} DirectRule
  * @property {string} ip 要写入的 IPv4 地址
  * @property {string[]} names 该地址负责解析的域名
+ * @property {number|null} [port] 需检测的 TCP 端口；null/缺省表示只 ping
  * @property {number} [prio] 来源优先级：0 = 全局段，1 = 连接段（大的胜）
  */
 
@@ -59,6 +61,7 @@ const SKIP_IFACE = /^(lo|tailscale0|docker0|veth.*|br-.*)$/;
  * @typedef {Object} AliasRule
  * @property {string} alias 被解析的域名（取它的地址）
  * @property {string} target 最终写入 hosts 的域名
+ * @property {number|null} [port] 需检测的 TCP 端口（检测解析出的地址）
  * @property {number} [prio] 来源优先级：0 = 全局段，1 = 连接段
  */
 
@@ -84,6 +87,20 @@ const log = (msg) => {
  * @returns {boolean} 形如 `a.b.c.d` 返回 true
  */
 const isIPv4 = (s) => /^(\d{1,3}\.){3}\d{1,3}$/.test(s);
+
+/**
+ * 拆行首的 `地址[:端口]`：无端口时 port 为 null；端口非法返回 null。
+ * @param {string} token 配置行首 token
+ * @returns {{host: string, port: number|null}|null} 地址与端口；端口非法为 null
+ */
+function parseEndpoint(token) {
+  const m = token.match(/^(.*):([^:]*)$/);
+  if (!m) return { host: token, port: null };
+  if (!m[1] || !/^\d{1,5}$/.test(m[2])) return null;
+  const port = Number(m[2]);
+  if (port < 1 || port > 65535) return null;
+  return { host: m[1], port };
+}
 
 /**
  * 执行外部命令并返回标准输出；任何失败（含超时）都返回空串。
@@ -168,11 +185,17 @@ function parseRules(text, conn) {
     const tokens = line.replace(/#.*$/, '').trim().split(/\s+/).filter(Boolean);
     if (tokens.length < 2) continue;
 
+    const ep = parseEndpoint(tokens[0]);
+    if (!ep) {
+      log(`invalid endpoint: ${tokens[0]} (${RULES_FILE})`);
+      continue;
+    }
+
     const live = !inSection || section.includes(conn);
     const bucket = live ? result.active : result.stale;
     const prio = inSection ? 1 : 0;
-    if (isIPv4(tokens[0])) bucket.push({ ip: tokens[0], names: tokens.slice(1), prio });
-    else bucket.push({ alias: tokens[0], target: tokens[1], prio });
+    if (isIPv4(ep.host)) bucket.push({ ip: ep.host, names: tokens.slice(1), port: ep.port, prio });
+    else bucket.push({ alias: ep.host, target: tokens[1], port: ep.port, prio });
   }
   return result;
 }
@@ -191,12 +214,12 @@ async function resolveRules(rules) {
   const out = [];
   for (const r of rules) {
     if (!r.alias) {
-      out.push({ ip: r.ip, names: r.names, prio: r.prio ?? 0 });
+      out.push({ ip: r.ip, names: r.names, port: r.port ?? null, prio: r.prio ?? 0 });
       continue;
     }
     try {
       const { address } = await dns.lookup(r.alias, { family: 4 });
-      out.push({ ip: address, names: [r.target], prio: r.prio ?? 0 });
+      out.push({ ip: address, names: [r.target], port: r.port ?? null, prio: r.prio ?? 0 });
     } catch {
       log(`alias unresolved: ${r.alias} -> ${r.target}`);
     }
@@ -216,6 +239,25 @@ async function reachable(ip) {
   } catch {
     return false;
   }
+}
+
+/**
+ * 判断 TCP 端口是否可连接（1500ms 超时；握手成功即可，不做应用层探测）。
+ * @param {string} ip 目标 IPv4
+ * @param {number} port 目标端口
+ * @returns {Promise<boolean>} 可连接返回 true
+ */
+function portOpen(ip, port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: ip, port, timeout: 1500 });
+    const done = (ok) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+    socket.once('timeout', () => done(false));
+  });
 }
 
 /**
@@ -287,7 +329,7 @@ function ensureSection(text, conn) {
  *
  * 优先级（见 docs 5.1）：以**域名**为单位定最终地址——先按来源排序（全局 prio=0 在前，
  * 连接段 prio=1 在后），再按出现顺序覆盖，于是「连接段 > 全局」「段内后者胜」。
- * 不可达的域名直接不写（不回落低优先级），交由 MagicDNS。
+ * 不可达（ping 不通，或带端口时端口连不上）的域名直接不写（不回落低优先级），交由 MagicDNS。
  *
  * @param {string} conn 当前连接名
  * @returns {Promise<string[]>} 形如 `IP 域名` 的行，一行一个域名
@@ -297,13 +339,22 @@ async function buildBlock(conn) {
   const { active } = parseRules(text, conn);
   const rules = (await resolveRules(active)).sort((a, b) => (a.prio ?? 0) - (b.prio ?? 0));
 
-  /** @type {Map<string, string>} 域名 → 最终 IP */
+  /** @type {Map<string, {ip: string, port: number|null}>} 域名 → 胜出规则的地址与端口 */
   const chosen = new Map();
-  for (const rule of rules) for (const name of rule.names) chosen.set(name, rule.ip);
+  for (const rule of rules) {
+    for (const name of rule.names) chosen.set(name, { ip: rule.ip, port: rule.port ?? null });
+  }
 
   /** @type {string[]} */
   const block = [];
-  for (const [name, ip] of chosen) if (await reachable(ip)) block.push(`${ip} ${name}`);
+  for (const [name, { ip, port }] of chosen) {
+    if (!(await reachable(ip))) continue;
+    if (port != null && !(await portOpen(ip, port))) {
+      log(`port closed: ${ip}:${port} (${name})`);
+      continue;
+    }
+    block.push(`${ip} ${name}`);
+  }
   return block;
 }
 
@@ -328,7 +379,10 @@ async function cmdStatus() {
   const { active, stale } = parseRules(text, conn);
   const rules = await resolveRules(active);
   console.log(`active:     ${rules.length} 条（当前网络生效）, stale: ${stale.length} 条（其它网络）`);
-  for (const r of rules) console.log(`  ${r.ip} -> ${r.names.join(' ')}`);
+  for (const r of rules) {
+    const endpoint = r.port != null ? `${r.ip}:${r.port}` : r.ip;
+    console.log(`  ${endpoint} -> ${r.names.join(' ')}`);
+  }
 
   const lines = fs.readFileSync(HOSTS, 'utf8').split('\n');
   const s = lines.findIndex((l) => l.trim() === MARK_START);

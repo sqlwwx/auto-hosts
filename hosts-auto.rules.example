@@ -4,8 +4,10 @@
 # [连接名] 段只在该 NetworkManager 连接下生效；连接名用 `auto-hosts status` 查。
 # 段名可用逗号并列多个连接名（如家里 2.4G/5G 两个 profile），任一命中即生效。
 [wwx_home, wwx_home-5G]
-192.168.0.181 macmini.tailc8f6.ts.net
+# 行首地址可带 :端口：ping 通且该 TCP 端口可连接才写入（hosts 里仍只写 IP 域名）。
+192.168.0.181:22 macmini.tailc8f6.ts.net
 
 # 别名行：系统解析出 A 的 IP，写入「IP_A B」，即 B 指向 A 的地址。
 [wwx-android]
-termux.tailc8f6.ts.net macmini.tailc8f6.ts.net
+# 别名同样可带端口：检测 A 解析出的地址上的 5984 端口。
+termux.tailc8f6.ts.net:5984 macmini.tailc8f6.ts.net

@@ -3,7 +3,8 @@
 NetworkManager 网络变化时，按「当前连接的网络 + 内网可达性」维护 `/etc/hosts` 里的一段托管槽位。
 
 - 配置单文件、按 `[连接名]` 分段：段内规则只在该网络生效，无段头的行是全局规则。
-- 每行 `IP 域名`（直连）或 `域名A 域名B`（别名：B 指向 A 的地址）。
+- 每行 `IP[:端口] 域名`（直连）或 `域名A[:端口] 域名B`（别名：B 指向 A 的地址）。
+- 带 `:端口` 时，除 ping 外还要求 TCP 端口可连接才写入；不带端口的规则降级为只 ping，与改动前一致，老配置无需改动。
 - 只改 `# >>> auto-hosts managed block >>>` 与 `<<<` 之间的行，槽位外的内容一律不动。
 - 脚本经 NetworkManager dispatcher 自动执行，无需常驻进程。
 
@@ -26,17 +27,20 @@ NetworkManager 网络变化时，按「当前连接的网络 + 内网可达性�
 
 # 段名可逗号并列多个连接名，任一命中即生效
 [wwx_home, wwx_home-5G]
-192.168.0.181 macmini.tailc8f6.ts.net
+# 带 :端口：ping 通且 TCP 22 可连接才写入（hosts 里仍只写 IP 域名）
+192.168.0.181:22 macmini.tailc8f6.ts.net
 
 # 别名：系统解析 A 的 IP，写成「IP_A B」
 [wwx-android]
-termux.tailc8f6.ts.net macmini.tailc8f6.ts.net
+# 别名同样可带端口：检测 A 解析出的地址上的 5984 端口
+termux.tailc8f6.ts.net:5984 macmini.tailc8f6.ts.net
 ```
 
 - 段名严格等于 NetworkManager 连接名（可用 `auto-hosts status` 查）。
 - 一个段可写多个连接名，用逗号分隔：`[wwx_home, wwx_home-5G]`。
 - 连上没配置过的网络时会自动在配置末尾追加空的 `[连接名]` 段。
 - 切网时其它段的条目自动移出槽位；`down` 时只剩全局规则。
+- `:端口` 取 1–65535；带端口的规则 ping 通但端口未监听也不会写入，且不会回落到低优先级的同名规则。
 
 ## 手动 / 排障
 
@@ -51,4 +55,5 @@ journalctl -t auto-hosts --since -10m
 - 仅 Linux + NetworkManager；macOS（如 macmini）需另配 launchd。
 - 仅支持 IPv4 规则。
 - 不做并发保护：网卡频繁抖动时理论上存在并发写 `/etc/hosts` 的风险。
-- 需求与设计见 `docs/2026-12-11-01-按网络分段配置.md`、`docs/2026-12-12-01-status补充显示hosts.md`。
+- 端口检测只做 TCP connect（1500ms 超时），不检测 UDP，也不做应用层探测。
+- 需求与设计见 `docs/2026-12-11-01-按网络分段配置.md`、`docs/2026-12-12-01-status补充显示hosts.md`、`docs/2026-12-17-01-端口检测.md`。
