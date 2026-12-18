@@ -8,7 +8,17 @@ NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达
 - `install.sh` — 解析 Bun 路径（`AUTO_HOSTS_BUN` > `/usr/bin/bun` > `/usr/local/bin/bun` > `command -v bun`，可执行即可），`bun build src/main.mjs` 现场打包，`sed` 替换 shebang 与 `__HOME__` 后落地为 `/etc/NetworkManager/dispatcher.d/auto-hosts`（root:root 0755）；建 `/usr/local/bin/auto-hosts` 唯一软链，首次安装复制配置模板。打包产物不提交仓库。
 - `update.sh` — `git pull --ff-only` + `install.sh`。
 - `hosts-auto.rules.example` — 配置模板，复制为 `~/.local/etc/auto-hosts/hosts-auto.rules`（已存在则不动）。
-- `docs/` — 需求文档。改行为先改文档、再改码。
+- `docs/` — 需求文档。改行为先走「需求文档维护流程」（见下），最终确认后再改码。
+
+## 需求文档维护流程
+
+改行为必须按以下顺序推进，最终确认前不动代码：
+
+1. **需求探讨** —— 明确背景、目标、非目标。
+2. **需求初步确认** —— 确认关键决策点（运行时、构建、拆分粒度、测试等）。
+3. **需求文档** —— 落成 `docs/<日期>-<序号>-<标题>.md`，写状态、背景、目标、非目标。
+4. **细化需求** —— 补方案细节、技术风险与验证点、验收标准；风险点先实测再写回文档。
+5. **需求文档最终确认** —— 用户确认后方可改代码、脚本与约定文档。
 
 ## 校验（无 CI，靠这些）
 
