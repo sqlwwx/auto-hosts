@@ -1,11 +1,11 @@
 # auto-hosts
 
-NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达性」维护 `/etc/hosts` 里的一段托管槽位（`# >>> auto-hosts managed block >>>` … `<<<`）。单个 Node ESM 文件，无第三方依赖、无构建、无测试套件。
+NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达性」维护 `/etc/hosts` 里的一段托管槽位（`# >>> auto-hosts managed block >>>` … `<<<`）。源码为 `src/` 下多个 ESM 模块，用 Bun 构建成单文件 dispatcher；无第三方运行时依赖、无测试套件。安装与运行时均为 Bun，不要求 Node。
 
 ## 文件职责
 
-- `auto-hosts.mjs` — 全部逻辑：dispatcher 入口（`<网卡> <up|down>`）+ CLI（`status` / `apply`）。安装时 `sed` 替换首行 shebang 与 `__HOME__` 占位符，落地为 `/etc/NetworkManager/dispatcher.d/auto-hosts`（root:root 0755）。
-- `install.sh` — 解析 node 路径（`AUTO_HOSTS_NODE` > `/usr/bin/node` > `/usr/local/bin/node` > `command -v node`，需 ≥18）、装 dispatcher、建 `/usr/local/bin/auto-hosts` 唯一软链（不建 `~/.local/bin` 第二入口）、首次安装复制配置模板。
+- `src/config.mjs` — 常量、`log()`；`src/rules.mjs` — `parseEndpoint`/`isIPv4`/`parseRules`/`ensureSection`（纯函数）；`src/system.mjs` — 外部命令、网卡/连接名、ping/端口探测；`src/hosts.mjs` — `evaluateRules`/`buildBlock`/`renderHosts`/`writeHosts`；`src/main.mjs` — `cmdStatus`/`run`/`main` 入口（首行 `#!/usr/bin/env bun`）。
+- `install.sh` — 解析 Bun 路径（`AUTO_HOSTS_BUN` > `/usr/bin/bun` > `/usr/local/bin/bun` > `command -v bun`，可执行即可），`bun build src/main.mjs` 现场打包，`sed` 替换 shebang 与 `__HOME__` 后落地为 `/etc/NetworkManager/dispatcher.d/auto-hosts`（root:root 0755）；建 `/usr/local/bin/auto-hosts` 唯一软链，首次安装复制配置模板。打包产物不提交仓库。
 - `update.sh` — `git pull --ff-only` + `install.sh`。
 - `hosts-auto.rules.example` — 配置模板，复制为 `~/.local/etc/auto-hosts/hosts-auto.rules`（已存在则不动）。
 - `docs/` — 需求文档。改行为先改文档、再改码。
@@ -13,7 +13,7 @@ NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达
 ## 校验（无 CI，靠这些）
 
 ```bash
-node --check auto-hosts.mjs      # 语法，用 /usr/bin/node（v20）
+bun build src/main.mjs --target=bun --outfile=/tmp/auto-hosts.check   # 语法/打包检查
 shellcheck install.sh update.sh
 ```
 
@@ -21,7 +21,7 @@ shellcheck install.sh update.sh
 
 ## 约定
 
-- Node ESM，只用 `node:` 内建模块（fs/dns/child_process/util），保持 ≥18 兼容。
+- Bun + ESM 源码，只用 Bun 兼容的 `node:` 内建模块（fs/dns/child_process/util/net）；运行时 Bun，不要求 Node。
 - 解析与副作用分离：`parseRules()` 纯函数返回 active/stale，`run()` 才读写文件。
 - 段头支持逗号并列多个连接名（`[wwx_home, wwx_home-5G]`），严格相等匹配其中一个；新增段/补段都要走 `ensureSection`，别只比 `[conn]` 字面。
 - 优先级以**域名**判定（docs 5.1）：`parseRules` 给规则打 `prio`（全局 0、连接段 1），`buildBlock` 按 prio 排序后用 Map 覆盖，高优先级不可达就整条域名不写、不回落全局。别改回「整行覆盖」，会误删同行其它域名。
@@ -32,7 +32,7 @@ shellcheck install.sh update.sh
 
 ## 坑
 
-- dispatcher 以 root 运行，`#!/usr/bin/env node` 找不到用户的 mise/nvm node：必须由 `install.sh` 换成绝对路径。
+- dispatcher 以 root 运行，`#!/usr/bin/env bun` 找不到用户的 mise/nvm bun：必须由 `install.sh` 换成绝对路径。
 - `__HOME__` 是安装期占位符；直接改 `/etc/NetworkManager/dispatcher.d/auto-hosts` 无效，重装即覆盖。
 - dispatcher 文件非 root 拥有 / 非 0755 / 是软链 → NetworkManager 静默忽略，无任何报错。
 - 别名行方向易反：`A B` 是「解析 A 的地址，写给 B」（产出 `IP_A B`）。

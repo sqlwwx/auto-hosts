@@ -6,16 +6,19 @@ NetworkManager 网络变化时，按「当前连接的网络 + 内网可达性�
 - 每行 `IP[:端口] 域名`（直连）或 `域名A[:端口] 域名B`（别名：B 指向 A 的地址）。
 - 带 `:端口` 时，除 ping 外还要求 TCP 端口可连接才写入；不带端口的规则降级为只 ping，与改动前一致，老配置无需改动。
 - 只改 `# >>> auto-hosts managed block >>>` 与 `<<<` 之间的行，槽位外的内容一律不动。
-- 脚本经 NetworkManager dispatcher 自动执行，无需常驻进程。
+- 经 NetworkManager dispatcher 自动执行，无需常驻进程。
+- 源码拆为 `src/` 下多个模块，安装时由 `bun build` 打包成单文件 dispatcher；运行时为 Bun。
 
 ## 安装 / 更新
 
+需要 Bun（安装时构建、运行时执行）；无需 Node。
+
 ```bash
-./install.sh   # 装 dispatcher（root:root）+ /usr/local/bin/auto-hosts 软链，初始化配置
+./install.sh   # bun build 打包 + sed 替换 + 装 dispatcher（root:root）+ /usr/local/bin/auto-hosts 软链，初始化配置
 ./update.sh    # git pull + 重新安装；不覆盖已有配置
 ```
 
-`install.sh` 安装时解析 node 路径（优先 `/usr/bin/node`，需 >= 18，可用 `AUTO_HOSTS_NODE` 覆盖）并替换 shebang——dispatcher 以 root 运行，`env node` 找不到用户 mise/nvm 里的 node。dispatcher 文件必须 root 拥有、0755、非软链，否则 NetworkManager 会静默忽略。
+`install.sh` 安装时解析 Bun 路径（`AUTO_HOSTS_BUN` > `/usr/bin/bun` > `/usr/local/bin/bun` > `command -v bun`，可执行即可）并把 shebang 换成该绝对路径——dispatcher 以 root 运行，`env bun` 找不到用户 mise/nvm 里的 bun。dispatcher 文件必须 root 拥有、0755、非软链，否则 NetworkManager 会静默忽略。打包产物不提交进仓库，`install.sh` 每次现场构建。
 
 ## 配置
 
