@@ -201,33 +201,6 @@ function parseRules(text, conn) {
 }
 
 /**
- * 把别名规则解析成直连规则：取 alias 的地址，写给 target。
- *
- * 必须用 `dns.lookup`（getaddrinfo，走 nsswitch 与 MagicDNS），不能用
- * `dns.resolve4`（c-ares 直接查 DNS，绕过 /etc/hosts 与 tailscale 的解析器）。
- *
- * @param {Array<DirectRule|AliasRule>} rules 待解析的规则
- * @returns {Promise<DirectRule[]>} 全部为直连规则；解析失败的别名被丢弃并记日志
- */
-async function resolveRules(rules) {
-  /** @type {DirectRule[]} */
-  const out = [];
-  for (const r of rules) {
-    if (!r.alias) {
-      out.push({ ip: r.ip, names: r.names, port: r.port ?? null, prio: r.prio ?? 0 });
-      continue;
-    }
-    try {
-      const { address } = await dns.lookup(r.alias, { family: 4 });
-      out.push({ ip: address, names: [r.target], port: r.port ?? null, prio: r.prio ?? 0 });
-    } catch {
-      log(`alias unresolved: ${r.alias} -> ${r.target}`);
-    }
-  }
-  return out;
-}
-
-/**
  * 判断 IPv4 是否可达（单次 ICMP，2.5 秒无响应即视为不可达）。
  * @param {string} ip 目标地址
  * @returns {Promise<boolean>} 能 ping 通返回 true
@@ -258,6 +231,18 @@ function portOpen(ip, port) {
     socket.once('error', () => done(false));
     socket.once('timeout', () => done(false));
   });
+}
+
+/**
+ * 探测地址是否可达：先 ping，带端口时再 TCP connect。
+ * @param {string} ip IPv4 地址
+ * @param {number|null} port 可选端口
+ * @returns {Promise<{ok: boolean, reason: string}>} 不通时 reason 为失败原因
+ */
+async function probe(ip, port) {
+  if (!(await reachable(ip))) return { ok: false, reason: 'ping failed' };
+  if (port != null && !(await portOpen(ip, port))) return { ok: false, reason: `port ${port} closed` };
+  return { ok: true, reason: '' };
 }
 
 /**
@@ -327,9 +312,9 @@ function ensureSection(text, conn) {
 /**
  * 计算当前网络应写入槽位的行。
  *
- * 优先级（见 docs 5.1）：以**域名**为单位定最终地址——先按来源排序（全局 prio=0 在前，
- * 连接段 prio=1 在后），再按出现顺序覆盖，于是「连接段 > 全局」「段内后者胜」。
- * 不可达（ping 不通，或带端口时端口连不上）的域名直接不写（不回落低优先级），交由 MagicDNS。
+ * 优先级（见 docs 5.1）：以**域名**为单位收集候选——连接段 > 全局、段内后者胜。
+ * 检测不通过（ping 不通，或带端口时端口连不上）的候选视为不适用，按优先级依次尝试下一条；
+ * 所有候选都不通过时该域名不写入，交由 MagicDNS。端口只是检测条件，不代表优先级。
  *
  * @param {string} conn 当前连接名
  * @returns {Promise<string[]>} 形如 `IP 域名` 的行，一行一个域名
@@ -337,25 +322,71 @@ function ensureSection(text, conn) {
 async function buildBlock(conn) {
   const text = fs.readFileSync(RULES_FILE, 'utf8');
   const { active } = parseRules(text, conn);
-  const rules = (await resolveRules(active)).sort((a, b) => (a.prio ?? 0) - (b.prio ?? 0));
+  const { selected } = await evaluateRules(active);
+  return [...selected].map(([name, { ip }]) => `${ip} ${name}`);
+}
 
-  /** @type {Map<string, {ip: string, port: number|null}>} 域名 → 胜出规则的地址与端口 */
-  const chosen = new Map();
-  for (const rule of rules) {
-    for (const name of rule.names) chosen.set(name, { ip: rule.ip, port: rule.port ?? null });
-  }
-
-  /** @type {string[]} */
-  const block = [];
-  for (const [name, { ip, port }] of chosen) {
-    if (!(await reachable(ip))) continue;
-    if (port != null && !(await portOpen(ip, port))) {
-      log(`port closed: ${ip}:${port} (${name})`);
-      continue;
+/**
+ * 评估规则：解析别名、逐条探测，并按域名优先级选出最终写入的地址。
+ * buildBlock 与 status 共用，保证「写入记录」与「status 显示」完全一致。
+ * @param {Array<DirectRule|AliasRule>} rules 当前网络生效的规则（别名尚未解析）
+ * @returns {Promise<{
+ *   details: Array<{rule: Object, endpoint: string, names: string[], ip: string|null, ok: boolean, reason: string}>,
+ *   selected: Map<string, {ip: string, detailIndex: number}>
+ * }>} 每条规则的探测结果，以及域名 → 胜出规则
+ */
+async function evaluateRules(rules) {
+  /** @type {Array<{rule: Object, endpoint: string, names: string[], ip: string|null, ok: boolean, reason: string}>} */
+  const details = [];
+  for (const r of rules) {
+    const endpoint = (r.alias ?? r.ip) + (r.port != null ? `:${r.port}` : '');
+    const names = r.alias != null ? [r.target] : r.names;
+    let ip = r.ip;
+    if (r.alias != null) {
+      try {
+        // 必须用 dns.lookup（走 nsswitch / MagicDNS），不能用 dns.resolve4 绕过 hosts 与 tailscale 解析器
+        ip = (await dns.lookup(r.alias, { family: 4 })).address;
+      } catch {
+        log(`alias unresolved: ${r.alias} -> ${r.target}`);
+        ip = null;
+      }
     }
-    block.push(`${ip} ${name}`);
+    const p = ip ? await probe(ip, r.port ?? null) : { ok: false, reason: 'unresolved' };
+    details.push({ rule: r, endpoint, names, ip, ok: p.ok, reason: p.reason });
   }
-  return block;
+
+  /** @type {Map<string, Array<{detailIndex: number, ip: string, port: number|null, ok: boolean, reason: string}>>} */
+  const candidates = new Map();
+  const order = details.map((_, i) => i).sort((a, b) => (details[a].rule.prio ?? 0) - (details[b].rule.prio ?? 0));
+  for (const detailIndex of order) {
+    const d = details[detailIndex];
+    if (!d.ip) continue;
+    for (const name of d.names) {
+      if (!candidates.has(name)) candidates.set(name, []);
+      // order 按 prio 升序，unshift 让高优先级/后出现者排前
+      candidates.get(name).unshift({
+        detailIndex,
+        ip: d.ip,
+        port: d.rule.port ?? null,
+        ok: d.ok,
+        reason: d.reason,
+      });
+    }
+  }
+
+  /** @type {Map<string, {ip: string, detailIndex: number}>} 域名 → 胜出候选 */
+  const selected = new Map();
+  for (const [name, list] of candidates) {
+    for (const c of list) {
+      if (!c.ok) {
+        if (c.reason.startsWith('port ')) log(`port closed: ${c.ip}:${c.port} (${name})`);
+        continue;
+      }
+      selected.set(name, { ip: c.ip, detailIndex: c.detailIndex });
+      break;
+    }
+  }
+  return { details, selected };
 }
 
 /**
@@ -374,26 +405,36 @@ async function cmdStatus() {
 
   const text = fs.readFileSync(RULES_FILE, 'utf8');
   const sections = [...text.matchAll(/^\s*\[(.*)\]\s*$/gm)].map((m) => `[${m[1].trim()}]`);
-  console.log(`sections:   ${sections.join(' ') || '(none: 全部为全局规则)'}`);
+  console.log(`sections:   ${sections.join(' ') || '(none: all rules are global)'}`);
 
+  // 展示配置原文（含别名），标出通断与最终会写入的记录；不改任何文件
   const { active, stale } = parseRules(text, conn);
-  const rules = await resolveRules(active);
-  console.log(`active:     ${rules.length} 条（当前网络生效）, stale: ${stale.length} 条（其它网络）`);
-  for (const r of rules) {
-    const endpoint = r.port != null ? `${r.ip}:${r.port}` : r.ip;
-    console.log(`  ${endpoint} -> ${r.names.join(' ')}`);
-  }
+  const { details, selected } = await evaluateRules(active);
+  console.log(`active:     ${active.length} (current network), stale: ${stale.length} (other networks)`);
+  details.forEach((d, i) => {
+    const writes = d.names.some((n) => selected.get(n)?.detailIndex === i);
+    const state = writes ? '🎯' : d.ok ? '✅' : '❌';
+    console.log(`  ${state} ${d.endpoint} -> ${d.names.join(' ')}`);
+  });
 
   const lines = fs.readFileSync(HOSTS, 'utf8').split('\n');
   const s = lines.findIndex((l) => l.trim() === MARK_START);
   const e = s >= 0 ? lines.findIndex((l, i) => i > s && l.trim() === MARK_END) : -1;
+  const expected = [...selected].map(([name, { ip }]) => `${ip} ${name}`);
+  const same = s >= 0 && e > s
+    ? (() => {
+        const actual = lines.slice(s + 1, e).filter((l) => l.trim() !== '').map((l) => l.trimEnd());
+        return actual.length === expected.length && actual.every((l, i) => l === expected[i]);
+      })()
+    : expected.length === 0;
+  const statusMark = same ? '✅' : '⚠️ needs apply';
   if (s < 0 || e < 0) {
-    console.log('managed block: 尚未创建');
+    console.log(`managed block: not created ${statusMark}`);
     return 0;
   }
-  console.log(`managed block: 存在于第 ${s + 1} 行`);
+  console.log(`managed block: line ${s + 1} ${statusMark}`);
   const entries = lines.slice(s + 1, e).filter((l) => l.trim() !== '');
-  if (entries.length === 0) console.log('  (空)');
+  if (entries.length === 0) console.log('  (empty)');
   else for (const l of entries) console.log(`  ${l.trimEnd()}`);
   return 0;
 }
@@ -433,7 +474,7 @@ async function run(iface, event) {
   if (next === original) return 0;
 
   if (process.getuid() !== 0) {
-    console.error('需要 root 才能改 /etc/hosts：sudo auto-hosts apply');
+    console.error('Root required to edit /etc/hosts: sudo auto-hosts apply');
     return 1;
   }
   writeHosts(next);
@@ -463,7 +504,7 @@ async function main() {
   const [a = '', b = ''] = args;
   const event = EVENTS.has(b) ? b : EVENTS.has(a) ? a : '';
   if (!event) {
-    console.error('用法: auto-hosts status | sudo auto-hosts apply | auto-hosts <网卡> <事件>');
+    console.error('Usage: auto-hosts status | sudo auto-hosts apply | auto-hosts <iface> <event>');
     return 2;
   }
   return run(EVENTS.has(b) ? a : '', event);

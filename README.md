@@ -40,12 +40,12 @@ termux.tailc8f6.ts.net:5984 macmini.tailc8f6.ts.net
 - 一个段可写多个连接名，用逗号分隔：`[wwx_home, wwx_home-5G]`。
 - 连上没配置过的网络时会自动在配置末尾追加空的 `[连接名]` 段。
 - 切网时其它段的条目自动移出槽位；`down` 时只剩全局规则。
-- `:端口` 取 1–65535；带端口的规则 ping 通但端口未监听也不会写入，且不会回落到低优先级的同名规则。
+- `:端口` 取 1–65535；端口不通的候选视为不适用，会退回次优先级的同名规则（如 termux:3730 不通时用全局 fnos 的地址）。
 
 ## 手动 / 排障
 
 ```bash
-auto-hosts status            # 当前网卡、连接名、各段、生效与过期规则数、hosts 槽位内容（免 sudo）
+auto-hosts status            # 网卡/连接名/各段、规则状态（🎯写入/✅通/❌不通）、hosts 槽位内容（免 sudo）
 auto-hosts apply             # 按当前网络立即应用（非 root 时自己 sudo 重跑）
 journalctl -t auto-hosts --since -10m
 ```
