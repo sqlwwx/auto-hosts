@@ -1,11 +1,21 @@
 {
   "name": "auto-hosts",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "NetworkManager dispatcher 按当前网络维护 /etc/hosts 托管槽位",
   "type": "module",
-  "bin": { "auto-hosts": "src/main.mjs" },
-  "scripts": { "postinstall": "node src/postinstall.mjs" },
-  "publishConfig": { "registry": "https://registry.npmjs.org/" },
-  "engines": { "node": ">=26" },
-  "files": ["src"]
+  "bin": {
+    "auto-hosts": "src/main.mjs"
+  },
+  "scripts": {
+    "postinstall": "node src/postinstall.mjs"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "files": [
+    "src"
+  ]
 }
