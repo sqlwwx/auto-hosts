@@ -4,10 +4,10 @@ NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达
 
 ## 文件职责
 
-- `src/config.mjs` — 常量、`log()`；`src/rules.mjs` — `parseEndpoint`/`isIPv4`/`parseRules`/`ensureSection`（纯函数）；`src/system.mjs` — 外部命令、网卡/连接名、ping/端口探测；`src/hosts.mjs` — `evaluateRules`/`buildBlock`/`renderHosts`/`writeHosts`；`src/status.mjs` — `collectStatus()`（`status` 与 TUI 共用的状态行）；`src/tui.mjs` — `runTui()` 全屏状态面板；`src/main.mjs` — `cmdStatus`/`run`/`main` 入口（首行 `#!/usr/bin/env node`）。
-- `install.sh` — 解析 node 绝对路径（`AUTO_HOSTS_NODE` > `/usr/bin/node` > `/usr/local/bin/node` > `command -v node`，要求 ≥26），`sudo /usr/bin/npm install -g auto-hosts` 全局装包（包在 `/usr/lib/node_modules/auto-hosts`，bin 为 npm 的 `/usr/bin/auto-hosts` 软链），写 `/etc/NetworkManager/dispatcher.d/auto-hosts` 固定 sh wrapper（`exec /usr/bin/node .../src/main.mjs "$@"`，root:root 0755），删旧 `/usr/local/bin/auto-hosts` 软链；配置 `/etc/auto-hosts.rules`（旧 `~/.local/etc/auto-hosts/hosts-auto.rules` 存在则迁移，否则建空文件，属主为安装用户）。
-- `update.sh` — `sudo /usr/bin/npm update -g auto-hosts`（wrapper 不用重装）。
-- `package.json` — npm 包元数据：`bin: {"auto-hosts": "src/main.mjs"}`、`engines.node >=26`、`files: ["src"]`；`.gitignore` — `node_modules/`、`auto-hosts-*.tgz`。
+- `src/config.mjs` — 常量、`log()`；`src/rules.mjs` — `parseEndpoint`/`isIPv4`/`parseRules`/`ensureSection`（纯函数）；`src/system.mjs` — 外部命令、网卡/连接名、ping/端口探测；`src/hosts.mjs` — `evaluateRules`/`buildBlock`/`renderHosts`/`writeHosts`；`src/status.mjs` — `collectStatus()`（`status` 与 TUI 共用的状态行）；`src/tui.mjs` — `runTui()` 全屏状态面板；`src/main.mjs` — `cmdStatus`/`cmdInstall`/`run`/`main` 入口（首行 `#!/usr/bin/env node`）。
+- `src/setup.mjs` — `runSetup()`：写 `/etc/NetworkManager/dispatcher.d/auto-hosts` 固定 sh wrapper（`exec <process.execPath> <main.mjs> "$@"`，root:root 0755）、删旧 `/usr/local/bin/auto-hosts` 软链、`/etc/auto-hosts.rules` 不存在时建空文件（属主 `SUDO_UID`/`SUDO_GID`）。
+- `src/postinstall.mjs` — npm postinstall 入口：root 时 `runSetup()`，非 root 只提示并 exit 0；`auto-hosts install` 子命令是同一 `runSetup()` 的兜底（非 root 走 sudo 重入）。
+- `package.json` — npm 包元数据：`bin: {"auto-hosts": "src/main.mjs"}`、`scripts.postinstall: "node src/postinstall.mjs"`、`engines.node >=26`、`files: ["src"]`；`.gitignore` — `node_modules/`、`auto-hosts-*.tgz`。
 - `docs/` — 需求文档。改行为先走「需求文档维护流程」（见下），最终确认后再改码。
 
 ## 需求文档维护流程
@@ -24,7 +24,6 @@ NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达
 
 ```bash
 for f in src/*.mjs; do node --check "$f"; done   # 语法检查
-shellcheck install.sh update.sh
 /usr/bin/npm pack --dry-run                     # 确认 files 白名单只打 src
 ```
 
@@ -33,6 +32,7 @@ shellcheck install.sh update.sh
 ## 约定
 
 - Node.js ≥26 + ESM 源码，只用 `node:` 内建模块（fs/dns/child_process/util/net/readline）；不要求 Bun。
+- 安装：`sudo npm install -g --allow-scripts=auto-hosts auto-hosts`（npm 12 默认拦安装脚本，必须带 `--allow-scripts=auto-hosts`），postinstall 自动装 dispatcher；跳过时 `sudo auto-hosts install` 兜底。更新：`sudo npm install -g --allow-scripts=auto-hosts auto-hosts@latest`。
 - 解析与副作用分离：`parseRules()` 纯函数返回 active/stale，`run()` 才读写文件。
 - 段头支持逗号并列多个连接名（`[wwx_home, wwx_home-5G]`），严格相等匹配其中一个；新增段/补段都要走 `ensureSection`，别只比 `[conn]` 字面。
 - 优先级以**域名**判定（docs 5.1）：`parseRules` 给规则打 `prio`（全局 0、连接段 1），`buildBlock` 按 prio 排序后用 Map 覆盖，高优先级不可达就整条域名不写、不回落全局。别改回「整行覆盖」，会误删同行其它域名。
@@ -43,12 +43,13 @@ shellcheck install.sh update.sh
 
 ## 坑
 
-- dispatcher 以 root 运行：wrapper 里 `/usr/bin/node` 和 `/usr/bin/npm` 用绝对路径（root 的 PATH 没有用户的 mise/nvm node）；sudo 的 secure_path 下 npm 默认 prefix 是 `/usr`，用户 shell 的 npm 是 mise 的（带版本路径），不能混用。
+- dispatcher 以 root 运行：wrapper 用 `process.execPath` 绝对路径（`sudo npm install -g` 下是 `/usr/bin/node`，root 的 PATH 没有用户的 mise/nvm node）；用户 shell 的 npm 是 mise 的（prefix 带版本路径），安装必须用 sudo（prefix `/usr`）。
 - 配置路径是常量 `/etc/auto-hosts.rules`（不再有 `__HOME__` 占位符）；直接改 `/etc/NetworkManager/dispatcher.d/auto-hosts` 无效，重装即覆盖。
 - dispatcher 文件非 root 拥有 / 非 0755 / 是软链 → NetworkManager 静默忽略，无任何报错。npm 的 `/usr/bin/auto-hosts` 是软链，不能直接当 dispatcher，所以 dispatcher.d 里是固定 sh wrapper。
-- 旧版留下的 `/usr/local/bin/auto-hosts` 软链在 PATH 里排在 `/usr/bin` 前，会遮住 npm 装的 `/usr/bin/auto-hosts`；install.sh 会删它。
+- 旧版留下的 `/usr/local/bin/auto-hosts` 软链在 PATH 里排在 `/usr/bin` 前，会遮住 npm 装的 `/usr/bin/auto-hosts`；`runSetup()` 会删它。
+- npm 12 默认拦安装脚本：`sudo npm install -g auto-hosts` 只 warn 不跑 postinstall；需 `--allow-scripts=auto-hosts`，漏了/`--ignore-scripts` 时用 `sudo auto-hosts install` 补（非 root 的 postinstall 只提示并 exit 0）。
 - 别名行方向易反：`A B` 是「解析 A 的地址，写给 B」（产出 `IP_A B`）。
 - 取不到连接名时（nmcli 缺失/失败）不清其它段的条目；只有 `down` 才按「无网络」清，否则一断网就误删。
 - 并发不处理（已列为非目标）：网卡抖动同时触发两次可能交叉写 hosts。
 - 沙箱验证会真实调用 `logger`：`journalctl -t auto-hosts` 里会出现伪造 `conn=` 的条目，排障时别被误导。
-- 仅 Linux + NetworkManager；仅 IPv4 规则。更新用 `update.sh`（`sudo /usr/bin/npm update -g auto-hosts`），wrapper 不用重装。
+- 仅 Linux + NetworkManager；仅 IPv4 规则。更新 `sudo npm install -g --allow-scripts=auto-hosts auto-hosts@latest`，wrapper 不用重装。

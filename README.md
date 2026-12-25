@@ -14,11 +14,12 @@ NetworkManager 网络变化时，按「当前连接的网络 + 内网可达性�
 需要 Node.js ≥26（`/usr/bin/node`）；不需要 Bun。
 
 ```bash
-./install.sh   # npm 全局装包 + 写 dispatcher wrapper（root:root）+ 初始化配置
-./update.sh    # sudo npm update -g auto-hosts；wrapper 不用重装
+sudo npm install -g --allow-scripts=auto-hosts auto-hosts   # 装包 + postinstall 写 dispatcher wrapper
+sudo auto-hosts install                                     # postinstall 被跳过时的兜底（也可重建 dispatcher）
+sudo npm install -g --allow-scripts=auto-hosts auto-hosts@latest   # 更新
 ```
 
-`install.sh` 用 sudo 下的系统 npm（`/usr/bin/npm`，默认前缀 `/usr`）全局安装 `auto-hosts`：包在 `/usr/lib/node_modules/auto-hosts`，命令入口 `/usr/bin/auto-hosts`（npm 的 bin 软链）。dispatcher 文件必须 root 拥有、0755、非软链，否则 NetworkManager 会静默忽略，所以 `install.sh` 另写一个固定的 sh wrapper `/etc/NetworkManager/dispatcher.d/auto-hosts`（`exec /usr/bin/node .../src/main.mjs "$@"`），并删掉旧的 `/usr/local/bin/auto-hosts` 软链。配置是 `/etc/auto-hosts.rules`：首次安装会把旧 `~/.local/etc/auto-hosts/hosts-auto.rules` 迁过来，没有就建空文件。
+npm 12 起安装脚本默认被拦，要 `--allow-scripts=auto-hosts` 才会跑 postinstall（也可 `npm config set allow-scripts=auto-hosts --location=user`）。postinstall 会写 `/etc/NetworkManager/dispatcher.d/auto-hosts` 的固定 sh wrapper（root:root 0755，`exec /usr/bin/node /usr/lib/node_modules/auto-hosts/src/main.mjs "$@"`）、删旧 `/usr/local/bin/auto-hosts` 软链、建 `/etc/auto-hosts.rules`（不存在时建空文件，属主为 sudo 调用者）。`--ignore-scripts` 或没加 `--allow-scripts` 时用 `sudo auto-hosts install` 补上。旧 `~/.local/etc/auto-hosts/hosts-auto.rules` 不再自动迁移，需要的话手动 `cp` 到 `/etc/auto-hosts.rules`。
 
 ## 配置
 
