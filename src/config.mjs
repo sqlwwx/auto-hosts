@@ -1,17 +1,13 @@
 /**
  * 全局常量与日志。
- *
- * `__HOME__` 是安装期占位符，由 install.sh 在 bun build 之后 sed 替换。
  */
 
 import { execFile } from 'node:child_process';
 
 /** @type {string} 被托管的 hosts 文件 */
 export const HOSTS = '/etc/hosts';
-/** @type {string} 用户配置目录；`__HOME__` 由 install.sh 在安装时替换 */
-export const CONF_DIR = '__HOME__/.local/etc/auto-hosts';
 /** @type {string} 规则配置文件 */
-export const RULES_FILE = `${CONF_DIR}/hosts-auto.rules`;
+export const RULES_FILE = '/etc/auto-hosts.rules';
 /** @type {string} 托管槽位起始标记 */
 export const MARK_START = '# >>> auto-hosts managed block >>>';
 /** @type {string} 托管槽位结束标记 */

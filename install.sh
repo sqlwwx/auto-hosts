@@ -1,46 +1,60 @@
 #!/usr/bin/env bash
-# 安装 auto-hosts：bun build 现场打包 + sed 替换 + 装 dispatcher，命令入口软链到 /usr/local/bin。
+# 安装 auto-hosts：npm 全局装包 + 写 dispatcher wrapper + 初始化配置（Node >= 26）。
 set -euo pipefail
-REPO="$(cd "$(dirname "$0")" && pwd)"
 HOME_DIR="${HOME:-/home/$(id -un)}"
-LOCAL_BIN="$HOME_DIR/.local/bin"
-CONF_DIR="$HOME_DIR/.local/etc/auto-hosts"
-CONF="$CONF_DIR/hosts-auto.rules"
+CONF=/etc/auto-hosts.rules
+OLD_CONF="$HOME_DIR/.local/etc/auto-hosts/hosts-auto.rules"
 DISP_DIR=/etc/NetworkManager/dispatcher.d
+NPM=/usr/bin/npm
 
-# bun 路径安装时解析，不硬编码：root 的 PATH 里没有用户的 mise/nvm
-pick_bun() {
+# node 路径安装时解析，不硬编码：root 的 PATH 里没有用户的 mise/nvm
+pick_node() {
   local c
-  for c in "${AUTO_HOSTS_BUN:-}" /usr/bin/bun /usr/local/bin/bun "$(command -v bun || true)"; do
+  for c in "${AUTO_HOSTS_NODE:-}" /usr/bin/node /usr/local/bin/node "$(command -v node || true)"; do
     [ -n "$c" ] && [ -x "$c" ] || continue
     printf '%s' "$c"
     return 0
   done
   return 1
 }
-BUN=$(pick_bun) || { echo "找不到 bun，可用 AUTO_HOSTS_BUN=/path/to/bun 指定" >&2; exit 1; }
-
-# 现场打包成单文件，再替换 shebang 与 __HOME__ 后以 root:root 0755 落地
-# （NM 要求 dispatcher 文件 root 拥有、非软链、不可被 group/other 写）
-BUILT="$REPO/.auto-hosts.build.$$"
-INSTALLED="$REPO/.auto-hosts.installed.$$"
-trap 'rm -f "$BUILT" "$INSTALLED"' EXIT
-"$BUN" build "$REPO/src/main.mjs" --target=bun --outfile="$BUILT"
-sed -e "1s|^#!.*|#!$BUN|" -e "s|__HOME__|$HOME_DIR|g" "$BUILT" > "$INSTALLED"
-sudo install -o root -g root -m 0755 "$INSTALLED" "$DISP_DIR/auto-hosts"
-
-# 命令行入口：唯一入口 /usr/local/bin（sudo 的 secure_path 也包含），不再建 ~/.local/bin 的第二份
-sudo ln -sfn "$DISP_DIR/auto-hosts" /usr/local/bin/auto-hosts
-rm -f "$LOCAL_BIN/auto-hosts"
-
-# 配置：首次安装从模板复制，之后不覆盖用户修改
-mkdir -p "$CONF_DIR"
-if [ ! -f "$CONF" ]; then
-  cp "$REPO/hosts-auto.rules.example" "$CONF"
-  echo "created $CONF"
+NODE=$(pick_node) || { echo "找不到 node，可用 AUTO_HOSTS_NODE=/path/to/node 指定" >&2; exit 1; }
+if [ "$("$NODE" -p 'process.versions.node.split(".")[0]')" -lt 26 ]; then
+  echo "需要 Node >=26，当前：$("$NODE" --version)" >&2
+  exit 1
 fi
 
-echo "bun:     $BUN"
+# 系统 npm 全局装：sudo 的 secure_path 下 node/npm 都是 /usr/bin，npm prefix 为 /usr
+sudo "$NPM" install -g auto-hosts
+NPM_ROOT=$(sudo "$NPM" root -g)
+ENTRY="$NPM_ROOT/auto-hosts/src/main.mjs"
+[ -f "$ENTRY" ] || { echo "找不到 $ENTRY，npm install 可能没成功" >&2; exit 1; }
+
+# dispatcher 必须是 root:root 0755 的非软链文件：写固定 sh wrapper，不能用 npm 的 bin 软链
+WRAPPER=$(mktemp)
+trap 'rm -f "$WRAPPER"' EXIT
+cat > "$WRAPPER" <<EOF
+#!/bin/sh
+exec "$NODE" "$ENTRY" "\$@"
+EOF
+sudo install -o root -g root -m 0755 "$WRAPPER" "$DISP_DIR/auto-hosts"
+
+# 旧入口 /usr/local/bin/auto-hosts 软链在 PATH 里排在 /usr/bin 前，会遮住 npm 的 bin，删掉
+sudo rm -f /usr/local/bin/auto-hosts
+rm -f "$HOME_DIR/.local/bin/auto-hosts"
+
+# 配置：旧的用户目录配置一次性迁到 /etc/auto-hosts.rules，没有就建空文件
+if [ ! -f "$CONF" ]; then
+  if [ -f "$OLD_CONF" ]; then
+    sudo install -o "$(id -u)" -g "$(id -g)" -m 0644 "$OLD_CONF" "$CONF"
+    echo "migrated $CONF"
+  else
+    sudo install -o "$(id -u)" -g "$(id -g)" -m 0644 /dev/null "$CONF"
+    echo "created $CONF（配置示例见 README 的「配置」一节）"
+  fi
+fi
+sudo chown "$(id -u):$(id -g)" "$CONF"
+
+echo "node:    $NODE ($("$NODE" --version))"
 echo "installed $DISP_DIR/auto-hosts"
-echo "cli:     /usr/local/bin/auto-hosts -> $DISP_DIR/auto-hosts"
+echo "cli:     /usr/bin/auto-hosts"
 echo "config:  $CONF"

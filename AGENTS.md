@@ -1,13 +1,13 @@
 # auto-hosts
 
-NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达性」维护 `/etc/hosts` 里的一段托管槽位（`# >>> auto-hosts managed block >>>` … `<<<`）。源码为 `src/` 下多个 ESM 模块，用 Bun 构建成单文件 dispatcher；无第三方运行时依赖、无测试套件。安装与运行时均为 Bun，不要求 Node。
+NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达性」维护 `/etc/hosts` 里的一段托管槽位（`# >>> auto-hosts managed block >>>` … `<<<`）。源码为 `src/` 下多个 ESM 模块，npm 包 `auto-hosts` 提供 `auto-hosts` 命令；无第三方运行时依赖、无测试套件。运行时 Node.js ≥26，不要求 Bun。
 
 ## 文件职责
 
-- `src/config.mjs` — 常量、`log()`；`src/rules.mjs` — `parseEndpoint`/`isIPv4`/`parseRules`/`ensureSection`（纯函数）；`src/system.mjs` — 外部命令、网卡/连接名、ping/端口探测；`src/hosts.mjs` — `evaluateRules`/`buildBlock`/`renderHosts`/`writeHosts`；`src/status.mjs` — `collectStatus()`（`status` 与 TUI 共用的状态行）；`src/tui.mjs` — `runTui()` 全屏状态面板；`src/main.mjs` — `cmdStatus`/`run`/`main` 入口（首行 `#!/usr/bin/env bun`）。
-- `install.sh` — 解析 Bun 路径（`AUTO_HOSTS_BUN` > `/usr/bin/bun` > `/usr/local/bin/bun` > `command -v bun`，可执行即可），`bun build src/main.mjs` 现场打包，`sed` 替换 shebang 与 `__HOME__` 后落地为 `/etc/NetworkManager/dispatcher.d/auto-hosts`（root:root 0755）；建 `/usr/local/bin/auto-hosts` 唯一软链，首次安装复制配置模板。打包产物不提交仓库。
-- `update.sh` — `git pull --ff-only` + `install.sh`。
-- `hosts-auto.rules.example` — 配置模板，复制为 `~/.local/etc/auto-hosts/hosts-auto.rules`（已存在则不动）。
+- `src/config.mjs` — 常量、`log()`；`src/rules.mjs` — `parseEndpoint`/`isIPv4`/`parseRules`/`ensureSection`（纯函数）；`src/system.mjs` — 外部命令、网卡/连接名、ping/端口探测；`src/hosts.mjs` — `evaluateRules`/`buildBlock`/`renderHosts`/`writeHosts`；`src/status.mjs` — `collectStatus()`（`status` 与 TUI 共用的状态行）；`src/tui.mjs` — `runTui()` 全屏状态面板；`src/main.mjs` — `cmdStatus`/`run`/`main` 入口（首行 `#!/usr/bin/env node`）。
+- `install.sh` — 解析 node 绝对路径（`AUTO_HOSTS_NODE` > `/usr/bin/node` > `/usr/local/bin/node` > `command -v node`，要求 ≥26），`sudo /usr/bin/npm install -g auto-hosts` 全局装包（包在 `/usr/lib/node_modules/auto-hosts`，bin 为 npm 的 `/usr/bin/auto-hosts` 软链），写 `/etc/NetworkManager/dispatcher.d/auto-hosts` 固定 sh wrapper（`exec /usr/bin/node .../src/main.mjs "$@"`，root:root 0755），删旧 `/usr/local/bin/auto-hosts` 软链；配置 `/etc/auto-hosts.rules`（旧 `~/.local/etc/auto-hosts/hosts-auto.rules` 存在则迁移，否则建空文件，属主为安装用户）。
+- `update.sh` — `sudo /usr/bin/npm update -g auto-hosts`（wrapper 不用重装）。
+- `package.json` — npm 包元数据：`bin: {"auto-hosts": "src/main.mjs"}`、`engines.node >=26`、`files: ["src"]`；`.gitignore` — `node_modules/`、`auto-hosts-*.tgz`。
 - `docs/` — 需求文档。改行为先走「需求文档维护流程」（见下），最终确认后再改码。
 
 ## 需求文档维护流程
@@ -23,15 +23,16 @@ NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达
 ## 校验（无 CI，靠这些）
 
 ```bash
-bun build src/main.mjs --target=bun --outfile=/tmp/auto-hosts.check   # 语法/打包检查
+for f in src/*.mjs; do node --check "$f"; done   # 语法检查
 shellcheck install.sh update.sh
+/usr/bin/npm pack --dry-run                     # 确认 files 白名单只打 src
 ```
 
-端到端只能在真实网络或沙箱里跑：把 `HOSTS` 常量、`__HOME__`、`/etc/.hosts.auto-hosts.` 临时文件前缀 `sed` 替换到 scratch 目录，伪造 `nmcli`（输出 `GENERAL.CONNECTION:<名>`）后跑各场景。必须验证：切网后其它段条目消失、`down` 只剩全局、槽位外行逐字节不变、同网络连跑两次 `/etc/hosts` 不变。TUI 用 `script -qec` 开伪终端验证：无参数/`tui` 进入、`r` 刷新、`q` 退出后终端恢复（输出含 `\x1b[?1049l`）。
+端到端只能在真实网络或沙箱里跑：把 `HOSTS`、`RULES_FILE`、`/etc/.hosts.auto-hosts.` 临时文件前缀 `sed` 替换到 scratch 目录，伪造 `nmcli`（输出 `GENERAL.CONNECTION:<名>`）后跑各场景。必须验证：切网后其它段条目消失、`down` 只剩全局、槽位外行逐字节不变、同网络连跑两次 `/etc/hosts` 不变。TUI 用 `script -qec` 开伪终端验证：无参数/`tui` 进入、`r` 刷新、`q` 退出后终端恢复（输出含 `\x1b[?1049l`）。
 
 ## 约定
 
-- Bun + ESM 源码，只用 Bun 兼容的 `node:` 内建模块（fs/dns/child_process/util/net）；运行时 Bun，不要求 Node。
+- Node.js ≥26 + ESM 源码，只用 `node:` 内建模块（fs/dns/child_process/util/net/readline）；不要求 Bun。
 - 解析与副作用分离：`parseRules()` 纯函数返回 active/stale，`run()` 才读写文件。
 - 段头支持逗号并列多个连接名（`[wwx_home, wwx_home-5G]`），严格相等匹配其中一个；新增段/补段都要走 `ensureSection`，别只比 `[conn]` 字面。
 - 优先级以**域名**判定（docs 5.1）：`parseRules` 给规则打 `prio`（全局 0、连接段 1），`buildBlock` 按 prio 排序后用 Map 覆盖，高优先级不可达就整条域名不写、不回落全局。别改回「整行覆盖」，会误删同行其它域名。
@@ -42,11 +43,12 @@ shellcheck install.sh update.sh
 
 ## 坑
 
-- dispatcher 以 root 运行，`#!/usr/bin/env bun` 找不到用户的 mise/nvm bun：必须由 `install.sh` 换成绝对路径。
-- `__HOME__` 是安装期占位符；直接改 `/etc/NetworkManager/dispatcher.d/auto-hosts` 无效，重装即覆盖。
-- dispatcher 文件非 root 拥有 / 非 0755 / 是软链 → NetworkManager 静默忽略，无任何报错。
+- dispatcher 以 root 运行：wrapper 里 `/usr/bin/node` 和 `/usr/bin/npm` 用绝对路径（root 的 PATH 没有用户的 mise/nvm node）；sudo 的 secure_path 下 npm 默认 prefix 是 `/usr`，用户 shell 的 npm 是 mise 的（带版本路径），不能混用。
+- 配置路径是常量 `/etc/auto-hosts.rules`（不再有 `__HOME__` 占位符）；直接改 `/etc/NetworkManager/dispatcher.d/auto-hosts` 无效，重装即覆盖。
+- dispatcher 文件非 root 拥有 / 非 0755 / 是软链 → NetworkManager 静默忽略，无任何报错。npm 的 `/usr/bin/auto-hosts` 是软链，不能直接当 dispatcher，所以 dispatcher.d 里是固定 sh wrapper。
+- 旧版留下的 `/usr/local/bin/auto-hosts` 软链在 PATH 里排在 `/usr/bin` 前，会遮住 npm 装的 `/usr/bin/auto-hosts`；install.sh 会删它。
 - 别名行方向易反：`A B` 是「解析 A 的地址，写给 B」（产出 `IP_A B`）。
 - 取不到连接名时（nmcli 缺失/失败）不清其它段的条目；只有 `down` 才按「无网络」清，否则一断网就误删。
 - 并发不处理（已列为非目标）：网卡抖动同时触发两次可能交叉写 hosts。
 - 沙箱验证会真实调用 `logger`：`journalctl -t auto-hosts` 里会出现伪造 `conn=` 的条目，排障时别被误导。
-- 仅 Linux + NetworkManager；仅 IPv4 规则；`update.sh` 用 `--ff-only`，本地有未推送提交会失败。
+- 仅 Linux + NetworkManager；仅 IPv4 规则。更新用 `update.sh`（`sudo /usr/bin/npm update -g auto-hosts`），wrapper 不用重装。

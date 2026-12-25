@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# 拉取最新代码并重新安装
+# 用 npm 更新 auto-hosts 包（dispatcher wrapper 无需重装）
 set -euo pipefail
-REPO="$(cd "$(dirname "$0")" && pwd)"
-cd "$REPO"
-git pull --ff-only
-exec "$REPO/install.sh"
+exec sudo /usr/bin/npm update -g auto-hosts

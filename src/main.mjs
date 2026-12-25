@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 /**
  * auto-hosts 入口：dispatcher 调用（`<网卡> <事件>`）+ CLI（`status` / `apply` / `tui`）。
  *
