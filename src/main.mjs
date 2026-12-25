@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 /**
- * auto-hosts 入口：dispatcher 调用（`<网卡> <事件>`）+ CLI（`status` / `apply`）。
+ * auto-hosts 入口：dispatcher 调用（`<网卡> <事件>`）+ CLI（`status` / `apply` / `tui`）。
  *
  * 用法：
+ * - `auto-hosts`（无参数，交互终端）或 `auto-hosts tui`：进入 TUI 状态面板
  * - `auto-hosts status`：看当前网卡 / 连接名 / 生效规则 / hosts 槽位内容（免 sudo）
  * - `sudo auto-hosts apply`：按当前网络立即应用
  * - dispatcher 调用：`auto-hosts <网卡> <up|down|...>`
@@ -10,58 +11,19 @@
 
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { EVENTS, HOSTS, MARK_START, MARK_END, RULES_FILE, SKIP_IFACE, log } from './config.mjs';
-import { parseRules, ensureSection } from './rules.mjs';
+import { EVENTS, HOSTS, RULES_FILE, SKIP_IFACE, log } from './config.mjs';
+import { ensureSection } from './rules.mjs';
 import { defaultIface, activeIface, connectionName } from './system.mjs';
-import { evaluateRules, buildBlock, renderHosts, writeHosts } from './hosts.mjs';
+import { buildBlock, renderHosts, writeHosts } from './hosts.mjs';
+import { collectStatus } from './status.mjs';
+import { runTui } from './tui.mjs';
 
 /**
  * `status` 子命令：打印网卡、连接名、各段、生效规则与 hosts 槽位内容，不做任何写入。
  * @returns {Promise<number>} 退出码
  */
 export async function cmdStatus() {
-  const iface = await defaultIface();
-  const conn = await connectionName(iface);
-  const exists = fs.existsSync(RULES_FILE);
-
-  console.log(`iface:      ${iface || 'none'}`);
-  console.log(`connection: ${conn || 'none'}`);
-  console.log(`config:     ${RULES_FILE}${exists ? '' : ' (missing)'}`);
-  if (!exists) return 0;
-
-  const text = fs.readFileSync(RULES_FILE, 'utf8');
-  const sections = [...text.matchAll(/^\s*\[(.*)\]\s*$/gm)].map((m) => `[${m[1].trim()}]`);
-  console.log(`sections:   ${sections.join(' ') || '(none: all rules are global)'}`);
-
-  // 展示配置原文（含别名），标出通断与最终会写入的记录；不改任何文件
-  const { active, stale } = parseRules(text, conn);
-  const { details, selected } = await evaluateRules(active);
-  console.log(`active:     ${active.length} (current network), stale: ${stale.length} (other networks)`);
-  details.forEach((d, i) => {
-    const writes = d.names.some((n) => selected.get(n)?.detailIndex === i);
-    const state = writes ? '🎯' : d.ok ? '✅' : '❌';
-    console.log(`  ${state} ${d.endpoint} -> ${d.names.join(' ')}`);
-  });
-
-  const lines = fs.readFileSync(HOSTS, 'utf8').split('\n');
-  const s = lines.findIndex((l) => l.trim() === MARK_START);
-  const e = s >= 0 ? lines.findIndex((l, i) => i > s && l.trim() === MARK_END) : -1;
-  const expected = [...selected].map(([name, { ip }]) => `${ip} ${name}`);
-  const same = s >= 0 && e > s
-    ? (() => {
-        const actual = lines.slice(s + 1, e).filter((l) => l.trim() !== '').map((l) => l.trimEnd());
-        return actual.length === expected.length && actual.every((l, i) => l === expected[i]);
-      })()
-    : expected.length === 0;
-  const statusMark = same ? '✅' : '⚠️ needs apply';
-  if (s < 0 || e < 0) {
-    console.log(`managed block: not created ${statusMark}`);
-    return 0;
-  }
-  console.log(`managed block: line ${s + 1} ${statusMark}`);
-  const entries = lines.slice(s + 1, e).filter((l) => l.trim() !== '');
-  if (entries.length === 0) console.log('  (empty)');
-  else for (const l of entries) console.log(`  ${l.trimEnd()}`);
+  for (const line of await collectStatus()) console.log(line);
   return 0;
 }
 
@@ -109,12 +71,19 @@ export async function run(iface, event) {
 }
 
 /**
- * 入口：分发 `status` / `apply` / dispatcher 三种调用形态。
+ * 入口：分发 `status` / `tui` / `apply` / dispatcher 调用形态。
  * @returns {Promise<number>} 退出码：2 表示参数不合法
  */
 export async function main() {
   const args = process.argv.slice(2);
   const first = args[0] ?? '';
+
+  // 无参数：交互终端进入 TUI；非 TTY 保持原来的用法提示
+  if (args.length === 0 || first === 'tui') {
+    if (process.stdin.isTTY && process.stdout.isTTY) return runTui();
+    console.error('Usage: auto-hosts [tui] | auto-hosts status | sudo auto-hosts apply | auto-hosts <iface> <event>');
+    return 2;
+  }
 
   if (first === 'status') return cmdStatus();
   if (first === 'apply') {
@@ -130,7 +99,7 @@ export async function main() {
   const [a = '', b = ''] = args;
   const event = EVENTS.has(b) ? b : EVENTS.has(a) ? a : '';
   if (!event) {
-    console.error('Usage: auto-hosts status | sudo auto-hosts apply | auto-hosts <iface> <event>');
+    console.error('Usage: auto-hosts [tui] | auto-hosts status | sudo auto-hosts apply | auto-hosts <iface> <event>');
     return 2;
   }
   return run(EVENTS.has(b) ? a : '', event);

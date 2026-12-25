@@ -50,6 +50,8 @@ termux.tailc8f6.ts.net:5984 macmini.tailc8f6.ts.net
 ```bash
 auto-hosts status            # 网卡/连接名/各段、规则状态（🎯写入/✅通/❌不通）、hosts 槽位内容（免 sudo）
 auto-hosts apply             # 按当前网络立即应用（非 root 时自己 sudo 重跑）
+auto-hosts                   # 无参数、交互终端：进入 TUI 状态面板（r 刷新 / a 应用 / e 编辑配置 / q 退出）
+auto-hosts tui               # 同上，显式入口
 journalctl -t auto-hosts --since -10m
 ```
 
@@ -59,4 +61,4 @@ journalctl -t auto-hosts --since -10m
 - 仅支持 IPv4 规则。
 - 不做并发保护：网卡频繁抖动时理论上存在并发写 `/etc/hosts` 的风险。
 - 端口检测只做 TCP connect（1500ms 超时），不检测 UDP，也不做应用层探测。
-- 需求与设计见 `docs/2026-12-11-01-按网络分段配置.md`、`docs/2026-12-12-01-status补充显示hosts.md`、`docs/2026-12-17-01-端口检测.md`。
+- 需求与设计见 `docs/2026-12-11-01-按网络分段配置.md`、`docs/2026-12-12-01-status补充显示hosts.md`、`docs/2026-12-17-01-端口检测.md`、`docs/2026-12-25-01-无参数进入TUI模式.md`。

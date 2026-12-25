@@ -4,7 +4,7 @@ NetworkManager dispatcher 一次性脚本：按「当前连接的网络 + 可达
 
 ## 文件职责
 
-- `src/config.mjs` — 常量、`log()`；`src/rules.mjs` — `parseEndpoint`/`isIPv4`/`parseRules`/`ensureSection`（纯函数）；`src/system.mjs` — 外部命令、网卡/连接名、ping/端口探测；`src/hosts.mjs` — `evaluateRules`/`buildBlock`/`renderHosts`/`writeHosts`；`src/main.mjs` — `cmdStatus`/`run`/`main` 入口（首行 `#!/usr/bin/env bun`）。
+- `src/config.mjs` — 常量、`log()`；`src/rules.mjs` — `parseEndpoint`/`isIPv4`/`parseRules`/`ensureSection`（纯函数）；`src/system.mjs` — 外部命令、网卡/连接名、ping/端口探测；`src/hosts.mjs` — `evaluateRules`/`buildBlock`/`renderHosts`/`writeHosts`；`src/status.mjs` — `collectStatus()`（`status` 与 TUI 共用的状态行）；`src/tui.mjs` — `runTui()` 全屏状态面板；`src/main.mjs` — `cmdStatus`/`run`/`main` 入口（首行 `#!/usr/bin/env bun`）。
 - `install.sh` — 解析 Bun 路径（`AUTO_HOSTS_BUN` > `/usr/bin/bun` > `/usr/local/bin/bun` > `command -v bun`，可执行即可），`bun build src/main.mjs` 现场打包，`sed` 替换 shebang 与 `__HOME__` 后落地为 `/etc/NetworkManager/dispatcher.d/auto-hosts`（root:root 0755）；建 `/usr/local/bin/auto-hosts` 唯一软链，首次安装复制配置模板。打包产物不提交仓库。
 - `update.sh` — `git pull --ff-only` + `install.sh`。
 - `hosts-auto.rules.example` — 配置模板，复制为 `~/.local/etc/auto-hosts/hosts-auto.rules`（已存在则不动）。
@@ -27,7 +27,7 @@ bun build src/main.mjs --target=bun --outfile=/tmp/auto-hosts.check   # 语法/�
 shellcheck install.sh update.sh
 ```
 
-端到端只能在真实网络或沙箱里跑：把 `HOSTS` 常量、`__HOME__`、`/etc/.hosts.auto-hosts.` 临时文件前缀 `sed` 替换到 scratch 目录，伪造 `nmcli`（输出 `GENERAL.CONNECTION:<名>`）后跑各场景。必须验证：切网后其它段条目消失、`down` 只剩全局、槽位外行逐字节不变、同网络连跑两次 `/etc/hosts` 不变。
+端到端只能在真实网络或沙箱里跑：把 `HOSTS` 常量、`__HOME__`、`/etc/.hosts.auto-hosts.` 临时文件前缀 `sed` 替换到 scratch 目录，伪造 `nmcli`（输出 `GENERAL.CONNECTION:<名>`）后跑各场景。必须验证：切网后其它段条目消失、`down` 只剩全局、槽位外行逐字节不变、同网络连跑两次 `/etc/hosts` 不变。TUI 用 `script -qec` 开伪终端验证：无参数/`tui` 进入、`r` 刷新、`q` 退出后终端恢复（输出含 `\x1b[?1049l`）。
 
 ## 约定
 
