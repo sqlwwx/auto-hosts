@@ -5,6 +5,7 @@
   "type": "module",
   "bin": { "auto-hosts": "src/main.mjs" },
   "scripts": { "postinstall": "node src/postinstall.mjs" },
+  "publishConfig": { "registry": "https://registry.npmjs.org/" },
   "engines": { "node": ">=26" },
   "files": ["src"]
 }
