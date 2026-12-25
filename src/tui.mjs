@@ -10,7 +10,7 @@ import { collectStatus } from './status.mjs';
 
 const ENTER_SCREEN = '\x1b[?1049h\x1b[?25l';
 const LEAVE_SCREEN = '\x1b[?25h\x1b[?1049l';
-const HINT = 'r 刷新  a 应用  e 编辑配置  q 退出';
+const HINT = 'r refresh  a apply  e edit config  q quit';
 
 /**
  * 进入 TUI 主循环，直到用户按 `q` / Ctrl-C 退出。
@@ -45,13 +45,13 @@ export async function runTui() {
   };
 
   const load = async () => {
-    message = '检测中…';
+    message = 'Checking…';
     draw();
     try {
       lines = await collectStatus();
       message = '';
     } catch (err) {
-      message = `读取失败: ${err?.message ?? err}`;
+      message = `Read failed: ${err?.message ?? err}`;
     }
     draw();
   };
@@ -62,7 +62,7 @@ export async function runTui() {
     try {
       await fn();
     } catch (err) {
-      message = `错误: ${err?.message ?? err}`;
+      message = `Error: ${err?.message ?? err}`;
       draw();
     } finally {
       busy = false;
@@ -92,10 +92,10 @@ export async function runTui() {
     resume();
     await load();
     message = r.error
-      ? `apply 失败: ${r.error.code ?? r.error.message}`
+      ? `apply failed: ${r.error.code ?? r.error.message}`
       : r.status === 0
-        ? 'apply 完成'
-        : `apply 失败（exit ${r.status ?? '?'}）`;
+        ? 'apply done'
+        : `apply failed (exit ${r.status ?? '?'})`;
     draw();
   };
 
@@ -107,10 +107,10 @@ export async function runTui() {
     resume();
     await load();
     message = r.error
-      ? `编辑器启动失败: ${r.error.code ?? r.error.message}`
+      ? `Failed to start editor: ${r.error.code ?? r.error.message}`
       : r.status === 0
-        ? '配置已编辑'
-        : `编辑器退出码 ${r.status}`;
+        ? 'Config edited'
+        : `Editor exited with code ${r.status}`;
     draw();
   };
 

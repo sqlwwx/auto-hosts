@@ -9,7 +9,7 @@ import { runSetup } from './setup.mjs';
 
 if (process.getuid() !== 0) {
   console.error(
-    'auto-hosts: 跳过 dispatcher 安装（请用 sudo npm install -g --allow-scripts=auto-hosts auto-hosts，或 sudo auto-hosts install）',
+    'auto-hosts: skipping dispatcher install (run: sudo npm install -g --allow-scripts=auto-hosts auto-hosts, or sudo auto-hosts install)',
   );
   process.exit(0);
 }

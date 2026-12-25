@@ -40,6 +40,7 @@ for f in src/*.mjs; do node --check "$f"; done   # 语法检查
 - 写 `/etc/hosts` 用同目录临时文件 + `rename`（0644），只重写槽位内的行。
 - 别名靠 `dns.lookup`（走 nsswitch/MagicDNS），**不要**换成 `dns.resolve4`（绕过 /etc/hosts 与 tailscale 解析器）。
 - 注释与文档中文；提交信息走 conventional commits：`<type>: <做了什么>`（feat/fix/refactor/docs/chore/perf/style/test/build），一笔只做一件事。
+- 运行时用户可见输出统一英文（多语言支持前）：status / console.error / syslog / TUI / postinstall 的文案不写中文；注释与文档仍中文。
 
 ## 坑
 
