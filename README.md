@@ -16,8 +16,10 @@ NetworkManager 网络变化时，按「当前连接的网络 + 内网可达性�
 ```bash
 sudo npm install -g --allow-scripts=auto-hosts auto-hosts   # 装包 + postinstall 写 dispatcher wrapper
 sudo auto-hosts install                                     # postinstall 被跳过时的兜底（也可重建 dispatcher）
-sudo npm install -g --allow-scripts=auto-hosts auto-hosts@latest   # 更新
+sudo auto-hosts update                                      # 更新（强制绕过 npm 缓存并校验版本）
 ```
+
+`auto-hosts update` 先用 `npm view auto-hosts version --prefer-online` 取最新版本，再执行 `npm install -g --prefer-online --allow-scripts=auto-hosts auto-hosts@<版本>`，最后核对已安装版本；不一致时报错退出。加 `--prefer-online` 是因为 npm 会缓存 registry 的 packument（`max-age=300`），发版后短时间内直接 `npm install -g ...@latest` 可能仍装到旧版本；手工等效命令为 `sudo npm install -g --allow-scripts=auto-hosts --prefer-online auto-hosts@latest`。
 
 npm 12 起安装脚本默认被拦，要 `--allow-scripts=auto-hosts` 才会跑 postinstall（也可 `npm config set allow-scripts=auto-hosts --location=user`）。postinstall 会写 `/etc/NetworkManager/dispatcher.d/auto-hosts` 的固定 sh wrapper（root:root 0755，`exec /usr/bin/node /usr/lib/node_modules/auto-hosts/src/main.mjs "$@"`）、删旧 `/usr/local/bin/auto-hosts` 软链、建 `/etc/auto-hosts.rules`（不存在时建空文件，属主为 sudo 调用者）。`--ignore-scripts` 或没加 `--allow-scripts` 时用 `sudo auto-hosts install` 补上。旧 `~/.local/etc/auto-hosts/hosts-auto.rules` 不再自动迁移，需要的话手动 `cp` 到 `/etc/auto-hosts.rules`。
 
