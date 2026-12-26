@@ -1,6 +1,6 @@
 {
   "name": "auto-hosts",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "NetworkManager dispatcher 按当前网络维护 /etc/hosts 托管槽位",
   "type": "module",
   "bin": {

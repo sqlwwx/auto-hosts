@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [0.2.0](https://github.com/sqlwwx/auto-hosts/compare/v0.1.1...v0.2.0) (2026-12-26)
+
+
+### Features
+
+* 新增 auto-hosts update 子命令绕过 npm 缓存 ([a246305](https://github.com/sqlwwx/auto-hosts/commit/a246305656b9cfa631aae47d437c356c0985eaae))
+
 ### 0.1.1 (2026-12-25)
 
 
